@@ -204,6 +204,24 @@ export function set_editor_value_sel(val, start, end) {
   sync_scroll();
   return null;
 }
+export function set_cursor_indicator(ln, col) {
+  const el = document.getElementById("cursor-pos");
+  if (el) el.textContent = `Ln ${ln}, Col ${col}`;
+  const gt = document.getElementById("editor-gutter");
+  if (gt) {
+    const activeCls = cls("gutter_active");
+    const idleCls = cls("gutter_line");
+    const errCls = cls("gutter_err");
+    for (let i = 0; i < gt.children.length; i++) {
+      const child = gt.children[i];
+      if (child.className === errCls) continue;
+      const want = i + 1 === ln ? activeCls : idleCls;
+      if (child.className !== want) child.className = want;
+    }
+  }
+  return null;
+}
+
 export function jump_to_line_col(line, col) {
   const ta = document.getElementById("editor-input");
   if (!ta) return null;
@@ -213,7 +231,8 @@ export function jump_to_line_col(line, col) {
   offset += Math.max(0, col - 1);
   ta.focus();
   ta.setSelectionRange(offset, offset);
-  ta.scrollTop = Math.max(0, (line - 4) * 20.15);
+  ta.scrollTop = Math.max(0, (line - 4) * 22);
+  set_cursor_indicator(line, col);
   sync_scroll();
   return null;
 }

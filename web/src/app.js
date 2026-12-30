@@ -1770,14 +1770,14 @@ function render_output_panel(ov) {
   return __oxi.assertFail("non-exhaustive case");
 }
 
-function sync_cursor(code, send) {
+function sync_cursor(code) {
   const __v0 = __oxi.builtins["float.round"](__oxi.npmCall(host, "sel_start", [], false, false));
   const pos = __v0;
   const __v1 = editor_core.offset_to_line_col(code, pos);
   if (!((__v1 && __v1.$tag === "LineCol" && __v1.$a.length === 2))) __oxi.assertFail("web/src/app.oxi:393:3: pattern match failed");
   const ln = __v1.$a[0];
   const col = __v1.$a[1];
-  return send(__oxi.variant("CursorMoved", [ln, col]));
+  return __oxi.npmCall(host, "set_cursor_indicator", [ln, col], false, false);
 }
 
 function apply_edit(next_code, ns, ne, ev, send) {
@@ -1788,7 +1788,7 @@ function apply_edit(next_code, ns, ne, ev, send) {
   const ln = __v0.$a[0];
   const col = __v0.$a[1];
   send(__oxi.variant("EditCode", [next_code]));
-  return send(__oxi.variant("CursorMoved", [ln, col]));
+  return __oxi.npmCall(host, "set_cursor_indicator", [ln, col], false, false);
 }
 
 function handle_editor_keydown(ev, code, send) {
@@ -1896,7 +1896,7 @@ function handle_editor_keydown(ev, code, send) {
                   if ((__s21 === true)) {
                     __oxi.perform("Dom", "prevent_default", [ev]);
                     __oxi.npmCall(host, "set_editor_value_sel", [code, (start + 1), (start + 1)], false, false);
-                    return sync_cursor(code, send);
+                    return sync_cursor(code);
                   }
                   if ((__s21 === false)) {
                     const __s22 = ((!mod) && ((((__oxi.eq(k, "(") || __oxi.eq(k, "[")) || __oxi.eq(k, "{")) || __oxi.eq(k, "\""))));
@@ -2459,14 +2459,14 @@ export function view(m, send) {
     return send(__oxi.variant("FormatCode", []));
   })]], __oxi.listFromArray(["Format"]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["status_group"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", wasm_badge_cls]], __oxi.listFromArray([wasm_label])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_theme"], false, false)], ["title", theme_title], ["aria-label", "Toggle theme"], ["on_click", ((_ev_4) => {
     return send(__oxi.variant("ToggleTheme", []));
-  })]], __oxi.listFromArray([theme_icon(theme_mode)]))]))])), __oxi.h("main", [["id", "workspace"], ["class", __oxi.npmCall(host, "cls", ["workspace"], false, false)]], __oxi.listFromArray([__oxi.h("section", [["id", "upper-pane"], ["class", __oxi.npmCall(host, "cls", ["upper_pane"], false, false)], ["style", __oxi.npmCall(host, "upper_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-pane"], ["class", __oxi.npmCall(host, "cls", ["editor_pane"], false, false)], ["style", __oxi.npmCall(host, "editor_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_title"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["dot_oxide"], false, false)]], __oxi.listFromArray([])), __oxi.h("span", [], __oxi.listFromArray(["main.oxi"])), __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["badge_secondary"], false, false)]], __oxi.listFromArray(["shedit"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __oxi.listFromArray([__oxi.h("span", [], __oxi.listFromArray([("Ln " + __oxi.fmt(cur_line) + ", Col " + __oxi.fmt(cur_col))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["sep_v"], false, false)], ["role", "separator"]], __oxi.listFromArray([])), __oxi.h("kbd", [["class", __oxi.npmCall(cx_kbd, "kbd", [], false, false)]], __oxi.listFromArray(["Ctrl+/"])), " comment · ", __oxi.h("kbd", [["class", __oxi.npmCall(cx_kbd, "kbd", [], false, false)]], __oxi.listFromArray(["Ctrl+D"])), " dup · ", __oxi.h("kbd", [["class", __oxi.npmCall(cx_kbd, "kbd", [], false, false)]], __oxi.listFromArray(["Ctrl+↵"])), " run"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_body"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-gutter"], ["class", __oxi.npmCall(host, "cls", ["gutter"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([...__oxi.listToArray(build_gutter(1, total_lines, cur_line, diags, __oxi.EMPTY))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_stage"], false, false)]], __oxi.listFromArray([__oxi.h("pre", [["id", "highlight-layer"], ["class", __oxi.npmCall(host, "cls", ["highlight_layer"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([__oxi.h("code", [], __oxi.listFromArray([__oxi.builtins["ui.raw"](highlight.oxide_html(code, __oxi.npmProp(host, "tok_cls", false, false)))]))])), __oxi.h("textarea", [["id", "editor-input"], ["class", __oxi.npmCall(host, "cls", ["editor_input"], false, false)], ["spellcheck", "false"], ["autocapitalize", "off"], ["autocomplete", "off"], ["autocorrect", "off"], ["aria-label", "Oxide source editor"], ["value", code], ["on_input", ((ev_1) => {
+  })]], __oxi.listFromArray([theme_icon(theme_mode)]))]))])), __oxi.h("main", [["id", "workspace"], ["class", __oxi.npmCall(host, "cls", ["workspace"], false, false)]], __oxi.listFromArray([__oxi.h("section", [["id", "upper-pane"], ["class", __oxi.npmCall(host, "cls", ["upper_pane"], false, false)], ["style", __oxi.npmCall(host, "upper_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-pane"], ["class", __oxi.npmCall(host, "cls", ["editor_pane"], false, false)], ["style", __oxi.npmCall(host, "editor_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_title"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["dot_oxide"], false, false)]], __oxi.listFromArray([])), __oxi.h("span", [], __oxi.listFromArray(["main.oxi"])), __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["badge_secondary"], false, false)]], __oxi.listFromArray(["shedit"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["id", "cursor-pos"]], __oxi.listFromArray([("Ln " + __oxi.fmt(cur_line) + ", Col " + __oxi.fmt(cur_col))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["sep_v"], false, false)], ["role", "separator"]], __oxi.listFromArray([])), __oxi.h("kbd", [["class", __oxi.npmCall(cx_kbd, "kbd", [], false, false)]], __oxi.listFromArray(["Ctrl+/"])), " comment · ", __oxi.h("kbd", [["class", __oxi.npmCall(cx_kbd, "kbd", [], false, false)]], __oxi.listFromArray(["Ctrl+D"])), " dup · ", __oxi.h("kbd", [["class", __oxi.npmCall(cx_kbd, "kbd", [], false, false)]], __oxi.listFromArray(["Ctrl+↵"])), " run"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_body"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-gutter"], ["class", __oxi.npmCall(host, "cls", ["gutter"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([...__oxi.listToArray(build_gutter(1, total_lines, cur_line, diags, __oxi.EMPTY))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_stage"], false, false)]], __oxi.listFromArray([__oxi.h("pre", [["id", "highlight-layer"], ["class", __oxi.npmCall(host, "cls", ["highlight_layer"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([__oxi.builtins["ui.raw"](highlight.oxide_html(code, __oxi.npmProp(host, "tok_cls", false, false)))])), __oxi.h("textarea", [["id", "editor-input"], ["class", __oxi.npmCall(host, "cls", ["editor_input"], false, false)], ["wrap", "off"], ["spellcheck", "false"], ["autocapitalize", "off"], ["autocomplete", "off"], ["autocorrect", "off"], ["aria-label", "Oxide source editor"], ["value", code], ["on_input", ((ev_1) => {
     send(__oxi.variant("EditCode", [__oxi.getProp(ev_1, "value")]));
-    sync_cursor(__oxi.getProp(ev_1, "value"), send);
+    sync_cursor(__oxi.getProp(ev_1, "value"));
     return __oxi.npmCall(host, "sync_scroll", [], false, false);
   })], ["on_click", ((_ev_5) => {
-    return sync_cursor(code, send);
+    return sync_cursor(code);
   })], ["on_keyup", ((_ev_6) => {
-    return sync_cursor(code, send);
+    return sync_cursor(code);
   })], ["on_scroll", ((_ev_7) => {
     return __oxi.npmCall(host, "sync_scroll", [], false, false);
   })], ["on_keydown", ((ev_2) => {

@@ -388,10 +388,10 @@ fn render_output_panel(ov: OutputView) -> View {
   }
 }
 
-fn sync_cursor(code: String, send: fn(Msg) -> Nil) -> Nil {
+fn sync_cursor(code: String) -> Nil {
   let pos = float.round(host.sel_start())
   let .LineCol(ln, col) = editor_core.offset_to_line_col(code, pos)
-  send(.CursorMoved(ln, col))
+  host.set_cursor_indicator(ln, col)
 }
 
 fn apply_edit(next_code: String, ns: Int, ne: Int, ev: Event, send: fn(Msg) -> Nil) -> Nil
@@ -401,7 +401,7 @@ fn apply_edit(next_code: String, ns: Int, ne: Int, ev: Event, send: fn(Msg) -> N
   host.set_editor_value_sel(next_code, ns, ne)
   let .LineCol(ln, col) = editor_core.offset_to_line_col(next_code, ns)
   send(.EditCode(next_code))
-  send(.CursorMoved(ln, col))
+  host.set_cursor_indicator(ln, col)
 }
 
 fn handle_editor_keydown(ev: Event, code: String, send: fn(Msg) -> Nil) -> Nil
@@ -464,7 +464,7 @@ fn handle_editor_keydown(ev: Event, code: String, send: fn(Msg) -> Nil) -> Nil
                     True -> {
                       Dom.prevent_default(ev)
                       host.set_editor_value_sel(code, start + 1, start + 1)
-                      sync_cursor(code, send)
+                      sync_cursor(code)
                     }
                     False -> case !mod && (k == "(" || k == "[" || k == "{" || k == "\"") {
                       True -> case editor_core.try_auto_pair(code, start, end, k) {
@@ -793,7 +793,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
               <span class={host.cls("badge_secondary")}>{"shedit"}</span>
             </div>
             <div class={host.cls("pane_meta_desktop")}>
-              <span>{"Ln ${cur_line}, Col ${cur_col}"}</span>
+              <span id="cursor-pos">{"Ln ${cur_line}, Col ${cur_col}"}</span>
               <div class={host.cls("sep_v")} role="separator"></div>
               <kbd class={cx_kbd.kbd()}>{"Ctrl+/"}</kbd>
               {" comment · "}
@@ -806,17 +806,15 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
           <div class={host.cls("editor_body")}>
             <div id="editor-gutter" class={host.cls("gutter")} aria-hidden="true">{..build_gutter(1, total_lines, cur_line, diags, [])}</div>
             <div class={host.cls("editor_stage")}>
-              <pre id="highlight-layer" class={host.cls("highlight_layer")} aria-hidden="true">
-                <code>{ui.raw(highlight.oxide_html(code, host.tok_cls))}</code>
-              </pre>
-              <textarea id="editor-input" class={host.cls("editor_input")} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Oxide source editor" value={code} on_input={fn(ev: Event) -> Nil {
+              <pre id="highlight-layer" class={host.cls("highlight_layer")} aria-hidden="true">{ui.raw(highlight.oxide_html(code, host.tok_cls))}</pre>
+              <textarea id="editor-input" class={host.cls("editor_input")} wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Oxide source editor" value={code} on_input={fn(ev: Event) -> Nil {
                 send(.EditCode(ev.value))
-                sync_cursor(ev.value, send)
+                sync_cursor(ev.value)
                 host.sync_scroll()
               }} on_click={fn(_ev: Event) -> Nil {
-                sync_cursor(code, send)
+                sync_cursor(code)
               }} on_keyup={fn(_ev: Event) -> Nil {
-                sync_cursor(code, send)
+                sync_cursor(code)
               }} on_scroll={fn(_ev: Event) -> Nil {
                 host.sync_scroll()
               }} on_keydown={fn(ev: Event) -> Nil {
