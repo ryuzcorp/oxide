@@ -1,0 +1,18 @@
+/* Put coatx in its own named layer declared first so app StyleX priority* layers always win. */
+@layer coatx;
+@import "coatx/styles.css" layer(coatx);
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}

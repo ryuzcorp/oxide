@@ -1,7 +1,18 @@
+import stylex from "@stylexjs/unplugin";
 import { defineConfig } from "vite";
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: "./",
+  plugins: [
+    stylex.vite({
+      dev: command === "serve",
+      useCSSLayers: true,
+      unstable_moduleResolution: {
+        type: "commonJS",
+        rootDir: import.meta.dirname,
+      },
+    }),
+  ],
   server: {
     port: 5173,
     headers: {
@@ -17,4 +28,4 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ["ghostty-web"],
   },
-});
+}));

@@ -10,9 +10,12 @@
     "wasm": "bash ../scripts/build-wasm.sh ./public/oxide.wasm"
   },
   "dependencies": {
+    "@stylexjs/stylex": "^0.19.2",
+    "coatx": "^0.1.0-beta.3",
     "ghostty-web": "^0.4.0"
   },
   "devDependencies": {
+    "@stylexjs/unplugin": "^0.19.2",
     "typescript": "^5.9.0",
     "vite": "^7.0.0"
   }

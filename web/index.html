@@ -10,55 +10,59 @@
     />
   </head>
   <body>
-    <div id="app" class="shell">
-      <header class="topbar">
-        <div class="brand">
-          <svg class="logo" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+    <div id="app">
+      <header id="topbar">
+        <div id="brand">
+          <svg id="logo" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
             <rect x="2" y="2" width="20" height="20" rx="5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-width="1.6" />
             <path d="M7.5 8.5l4 3.5-4 3.5M13 15.5h3.5" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
-          <span class="wordmark">oxide</span>
-          <span class="domain">oxide.build</span>
-          <span class="version-pill">v0.1</span>
+          <span id="wordmark">oxide</span>
+          <span id="domain-badge">oxide.build</span>
+          <span id="version-badge">v0.1</span>
         </div>
 
-        <div class="toolbar">
-          <label class="select-wrap" title="Load an example program">
+        <div id="toolbar">
+          <div id="example-select-wrap" title="Load an example program">
             <select id="example-select" aria-label="Example program"></select>
-          </label>
-          <button id="btn-run" class="btn btn-primary" title="Run main() (Ctrl/Cmd+Enter)">
-            <span class="btn-icon">&#9654;</span>
-            <span>Run</span>
-          </button>
-          <button id="btn-check" class="btn" title="Type & effect check">Check</button>
-          <button id="btn-test" class="btn" title="Run top-level tests">Test</button>
-          <button id="btn-fmt" class="btn" title="Format code (Ctrl/Cmd+Shift+F)">Format</button>
+            <span id="example-select-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+          </div>
+          <button type="button" id="btn-run" title="Run main() (Ctrl/Cmd+Enter)">&#9654; Run</button>
+          <button type="button" id="btn-check" title="Type &amp; effect check">Check</button>
+          <button type="button" id="btn-test" title="Run top-level tests">Test</button>
+          <button type="button" id="btn-fmt" title="Format code (Ctrl/Cmd+Shift+F)">Format</button>
         </div>
 
-        <div class="status-group">
-          <span id="wasm-status" class="wasm-badge loading">loading wasm…</span>
-          <a class="nav-link" href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">GitHub</a>
-          <a class="nav-link" href="https://github.com/ryuzcorp/oxide/blob/main/DOCS.md" target="_blank" rel="noreferrer">Docs</a>
+        <div id="status-group">
+          <span id="wasm-status">loading wasm…</span>
+          <button type="button" id="btn-theme" title="Toggle light/dark theme" aria-label="Toggle theme"></button>
+          <a id="link-github" href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">GitHub</a>
+          <a id="link-docs" href="https://github.com/ryuzcorp/oxide/blob/main/DOCS.md" target="_blank" rel="noreferrer">Docs</a>
         </div>
       </header>
 
-      <main class="workspace">
-        <section class="upper-pane" id="upper-pane">
-          <div class="pane editor-pane" id="editor-pane">
-            <div class="pane-header">
-              <div class="pane-title">
-                <span class="file-dot"></span>
+      <main id="workspace">
+        <section id="upper-pane">
+          <div id="editor-pane">
+            <div id="editor-header">
+              <div id="editor-title">
+                <span id="editor-dot"></span>
                 <span>main.oxi</span>
               </div>
-              <div class="pane-meta" id="editor-meta">Ctrl+↵ run · Ctrl+Shift+F format</div>
+              <div id="editor-meta">
+                <kbd id="kbd-run">Ctrl+↵</kbd> run · <kbd id="kbd-fmt">Ctrl+⇧+F</kbd> format
+              </div>
             </div>
-            <div class="editor-body">
-              <div class="gutter" id="editor-gutter" aria-hidden="true"></div>
-              <div class="editor-stage">
-                <pre class="highlight-layer" id="highlight-layer" aria-hidden="true"><code id="highlight-code"></code></pre>
+            <div id="editor-body">
+              <div id="editor-gutter" aria-hidden="true"></div>
+              <div id="editor-stage">
+                <pre id="highlight-layer" aria-hidden="true"><code id="highlight-code"></code></pre>
                 <textarea
                   id="editor-input"
-                  class="editor-input"
                   spellcheck="false"
                   autocapitalize="off"
                   autocomplete="off"
@@ -69,58 +73,56 @@
             </div>
           </div>
 
-          <div class="splitter-v" id="splitter-v" role="separator" aria-orientation="vertical" tabindex="0"></div>
+          <div id="splitter-v" role="separator" aria-orientation="vertical" tabindex="0"></div>
 
-          <div class="pane result-pane" id="result-pane">
-            <div class="pane-header">
-              <div class="tabs" role="tablist">
-                <button class="tab active" data-tab="output" role="tab" aria-selected="true">Output</button>
-                <button class="tab" data-tab="diagnostics" role="tab" aria-selected="false">
-                  Diagnostics <span class="tab-count hidden" id="diag-count">0</span>
+          <div id="result-pane">
+            <div id="result-header">
+              <div id="result-tabs" role="tablist">
+                <button type="button" data-tab="output" role="tab" aria-selected="true">Output</button>
+                <button type="button" data-tab="diagnostics" role="tab" aria-selected="false">
+                  Diagnostics <span id="diag-count">0</span>
                 </button>
-                <button class="tab" data-tab="js" role="tab" aria-selected="false">JS (ESM)</button>
+                <button type="button" data-tab="js" role="tab" aria-selected="false">JS (ESM)</button>
               </div>
-              <div class="pane-actions">
-                <span class="pane-meta" id="run-timing"></span>
-                <button id="btn-copy-result" class="btn-mini" title="Copy current result">Copy</button>
+              <div id="result-actions">
+                <span id="run-timing"></span>
+                <button type="button" id="btn-copy-result" title="Copy current result">Copy</button>
               </div>
             </div>
 
-            <div class="result-body">
-              <div class="tab-panel active" id="panel-output">
-                <pre class="output-view" id="output-view"><span class="muted">Click Run (or press Ctrl/Cmd+Enter) to execute main.oxi in WebAssembly.</span></pre>
+            <div id="result-body">
+              <div id="panel-output" role="tabpanel">
+                <pre id="output-view">Click Run (or press Ctrl/Cmd+Enter) to execute main.oxi in WebAssembly.</pre>
               </div>
-              <div class="tab-panel" id="panel-diagnostics">
-                <div class="diag-list" id="diag-list">
-                  <div class="muted">No diagnostics yet.</div>
-                </div>
+              <div id="panel-diagnostics" role="tabpanel">
+                <div id="diag-list">No diagnostics yet.</div>
               </div>
-              <div class="tab-panel" id="panel-js">
-                <pre class="js-view"><code id="js-code"><span class="muted">ES module output appears here.</span></code></pre>
+              <div id="panel-js" role="tabpanel">
+                <pre id="js-view"><code id="js-code">ES module output appears here.</code></pre>
               </div>
             </div>
           </div>
         </section>
 
-        <div class="splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" tabindex="0"></div>
+        <div id="splitter-h" role="separator" aria-orientation="horizontal" tabindex="0"></div>
 
-        <section class="pane repl-pane" id="repl-pane">
-          <div class="pane-header">
-            <div class="pane-title">
-              <span class="term-dot"></span>
+        <section id="repl-pane">
+          <div id="repl-header">
+            <div id="repl-title">
+              <span id="repl-dot"></span>
               <span>REPL</span>
-              <span class="chip">ghostty-web</span>
-              <span class="pane-meta" id="repl-session-meta">0 defs · 0 lets</span>
+              <span id="ghostty-badge">ghostty-web</span>
+              <span id="repl-session-meta">0 defs · 0 lets</span>
             </div>
-            <div class="pane-actions">
-              <button class="btn-mini" data-repl-cmd=":load" title="Load editor definitions into REPL">:load</button>
-              <button class="btn-mini" data-repl-cmd=":run" title="Run editor main() in terminal">:run</button>
-              <button class="btn-mini" data-repl-cmd=":defs" title="Show active REPL session">:defs</button>
-              <button class="btn-mini" data-repl-cmd=":reset" title="Reset REPL session">:reset</button>
-              <button class="btn-mini" data-repl-cmd=":clear" title="Clear terminal">:clear</button>
+            <div id="repl-actions">
+              <button type="button" data-repl-cmd=":load" title="Load editor definitions into REPL">:load</button>
+              <button type="button" data-repl-cmd=":run" title="Run editor main() in terminal">:run</button>
+              <button type="button" data-repl-cmd=":defs" title="Show active REPL session">:defs</button>
+              <button type="button" data-repl-cmd=":reset" title="Reset REPL session">:reset</button>
+              <button type="button" data-repl-cmd=":clear" title="Clear terminal">:clear</button>
             </div>
           </div>
-          <div class="terminal-wrap" id="terminal-container"></div>
+          <div id="terminal-container"></div>
         </section>
       </main>
     </div>

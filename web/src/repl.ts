@@ -21,9 +21,64 @@ const PROMPT_MAIN = `${C.bold}${C.rust}oxi>${C.reset} `;
 const PROMPT_CONT = `${C.dim}${C.rust}...>${C.reset} `;
 const PROMPT_VISIBLE_LEN = 5;
 
+export type TermThemeMode = "light" | "dark";
+
+const TERM_THEMES: Record<
+  TermThemeMode,
+  NonNullable<NonNullable<ConstructorParameters<typeof Terminal>[0]>["theme"]>
+> = {
+  dark: {
+    background: "#0d1017",
+    foreground: "#e6e9ef",
+    cursor: "#f97316",
+    cursorAccent: "#0d1017",
+    selectionBackground: "#2c3548",
+    black: "#181b22",
+    red: "#f87171",
+    green: "#34d399",
+    yellow: "#fbbf24",
+    blue: "#60a5fa",
+    magenta: "#c084fc",
+    cyan: "#67e8f9",
+    white: "#e6e9ef",
+    brightBlack: "#5c657a",
+    brightRed: "#fca5a5",
+    brightGreen: "#6ee7b7",
+    brightYellow: "#fde68a",
+    brightBlue: "#93c5fd",
+    brightMagenta: "#d8b4fe",
+    brightCyan: "#a5f3fc",
+    brightWhite: "#f8fafc",
+  },
+  light: {
+    background: "#fafafa",
+    foreground: "#18181b",
+    cursor: "#ea580c",
+    cursorAccent: "#fafafa",
+    selectionBackground: "#fed7aa",
+    black: "#18181b",
+    red: "#dc2626",
+    green: "#059669",
+    yellow: "#b45309",
+    blue: "#2563eb",
+    magenta: "#7c3aed",
+    cyan: "#0891b2",
+    white: "#e4e4e7",
+    brightBlack: "#71717a",
+    brightRed: "#ef4444",
+    brightGreen: "#10b981",
+    brightYellow: "#d97706",
+    brightBlue: "#3b82f6",
+    brightMagenta: "#8b5cf6",
+    brightCyan: "#06b6d4",
+    brightWhite: "#ffffff",
+  },
+};
+
 export interface ReplHooks {
   getEditorCode: () => string;
   onSessionChange?: (defsCount: number, stmtsCount: number) => void;
+  initialTheme?: TermThemeMode;
 }
 
 function countNonEmptyLines(s: string): number {
@@ -125,35 +180,14 @@ export class OxideRepl {
 
   static async create(container: HTMLElement, hooks: ReplHooks): Promise<OxideRepl> {
     await init();
+    const initialMode: TermThemeMode = hooks.initialTheme ?? "dark";
     const term = new Terminal({
       cursorBlink: true,
       cursorStyle: "bar",
       fontSize: 13,
       fontFamily:
         '"JetBrains Mono", "Fira Code", "Berkeley Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
-      theme: {
-        background: "#0b0d12",
-        foreground: "#e6e9ef",
-        cursor: "#f97316",
-        cursorAccent: "#0b0d12",
-        selectionBackground: "#2c3548",
-        black: "#181b22",
-        red: "#f87171",
-        green: "#34d399",
-        yellow: "#fbbf24",
-        blue: "#60a5fa",
-        magenta: "#c084fc",
-        cyan: "#67e8f9",
-        white: "#e6e9ef",
-        brightBlack: "#5c657a",
-        brightRed: "#fca5a5",
-        brightGreen: "#6ee7b7",
-        brightYellow: "#fde68a",
-        brightBlue: "#93c5fd",
-        brightMagenta: "#d8b4fe",
-        brightCyan: "#a5f3fc",
-        brightWhite: "#f8fafc",
-      },
+      theme: TERM_THEMES[initialMode],
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -177,6 +211,10 @@ export class OxideRepl {
 
   setLoadError(err: string): void {
     this.term.writeln(`${C.red}error:${C.reset} failed to load oxide.wasm: ${err}`);
+  }
+
+  setTheme(mode: TermThemeMode): void {
+    this.term.options.theme = TERM_THEMES[mode];
   }
 
   fit(): void {

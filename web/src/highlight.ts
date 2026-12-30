@@ -1,3 +1,6 @@
+import * as stylex from "@stylexjs/stylex";
+import { ui } from "./styles.stylex";
+
 const OXIDE_KEYWORDS = new Set([
   "pub",
   "import",
@@ -55,6 +58,14 @@ const JS_KEYWORDS = new Set([
   "in",
 ]);
 
+function cls(s: stylex.StyleXStyles): string {
+  return stylex.props(s).className ?? "";
+}
+
+function span(s: stylex.StyleXStyles, text: string): string {
+  return `<span class="${cls(s)}">${text}</span>`;
+}
+
 function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -83,7 +94,7 @@ export function highlightOxide(src: string): string {
     if (ch === "/" && src[i + 1] === "/") {
       const start = i;
       while (i < n && src[i] !== "\n") i++;
-      out += `<span class="tok-cmt">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokCmt, escHtml(src.slice(start, i)));
       continue;
     }
 
@@ -95,7 +106,7 @@ export function highlightOxide(src: string): string {
         i++;
       }
       if (i < n) i += 3;
-      out += `<span class="tok-str">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokStr, escHtml(src.slice(start, i)));
       continue;
     }
 
@@ -103,7 +114,9 @@ export function highlightOxide(src: string): string {
     if (ch === '"') {
       let buf = '"';
       i++;
-      out += '<span class="tok-str">';
+      const strCls = cls(ui.tokStr);
+      const interpCls = cls(ui.tokInterp);
+      out += `<span class="${strCls}">`;
       while (i < n && src[i] !== '"') {
         if (src[i] === "\\" && i + 1 < n) {
           buf += src[i] + src[i + 1];
@@ -113,7 +126,7 @@ export function highlightOxide(src: string): string {
         if (src[i] === "$" && src[i + 1] === "{") {
           out += escHtml(buf) + "</span>";
           buf = "";
-          out += '<span class="tok-interp">${</span>';
+          out += `<span class="${interpCls}">\${</span>`;
           i += 2;
           const exprStart = i;
           let depth = 1;
@@ -124,10 +137,10 @@ export function highlightOxide(src: string): string {
           }
           out += highlightOxide(src.slice(exprStart, i));
           if (i < n && src[i] === "}") {
-            out += '<span class="tok-interp">}</span>';
+            out += `<span class="${interpCls}">}</span>`;
             i++;
           }
-          out += '<span class="tok-str">';
+          out += `<span class="${strCls}">`;
           continue;
         }
         buf += src[i];
@@ -149,7 +162,7 @@ export function highlightOxide(src: string): string {
         i++;
         while (i < n && (isDigit(src[i]) || src[i] === "_")) i++;
       }
-      out += `<span class="tok-num">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokNum, escHtml(src.slice(start, i)));
       continue;
     }
 
@@ -158,7 +171,7 @@ export function highlightOxide(src: string): string {
       const start = i;
       i += 2;
       while (i < n && isIdentCont(src[i])) i++;
-      out += `<span class="tok-var">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokVar, escHtml(src.slice(start, i)));
       continue;
     }
 
@@ -175,7 +188,7 @@ export function highlightOxide(src: string): string {
       two === "&&" ||
       two === "||"
     ) {
-      out += `<span class="tok-op">${escHtml(two)}</span>`;
+      out += span(ui.tokOp, escHtml(two));
       i += 2;
       continue;
     }
@@ -186,13 +199,13 @@ export function highlightOxide(src: string): string {
       while (i < n && isIdentCont(src[i])) i++;
       const word = src.slice(start, i);
       if (OXIDE_KEYWORDS.has(word)) {
-        out += `<span class="tok-kw">${word}</span>`;
+        out += span(ui.tokKw, word);
       } else if (OXIDE_CONSTS.has(word)) {
-        out += `<span class="tok-bool">${word}</span>`;
+        out += span(ui.tokBool, word);
       } else if (word[0] >= "A" && word[0] <= "Z") {
-        out += `<span class="tok-ty">${word}</span>`;
+        out += span(ui.tokTy, word);
       } else if (src[i] === "(") {
-        out += `<span class="tok-fn">${word}</span>`;
+        out += span(ui.tokFn, word);
       } else {
         out += escHtml(word);
       }
@@ -200,7 +213,7 @@ export function highlightOxide(src: string): string {
     }
 
     if (ch === "?") {
-      out += `<span class="tok-op">?</span>`;
+      out += span(ui.tokOp, "?");
       i++;
       continue;
     }
@@ -222,7 +235,7 @@ export function highlightJs(src: string): string {
     if (ch === "/" && src[i + 1] === "/") {
       const start = i;
       while (i < n && src[i] !== "\n") i++;
-      out += `<span class="tok-cmt">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokCmt, escHtml(src.slice(start, i)));
       continue;
     }
     if (ch === '"' || ch === "'" || ch === "`") {
@@ -234,13 +247,13 @@ export function highlightJs(src: string): string {
         else i++;
       }
       if (i < n) i++;
-      out += `<span class="tok-str">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokStr, escHtml(src.slice(start, i)));
       continue;
     }
     if (isDigit(ch)) {
       const start = i;
       while (i < n && (isDigit(src[i]) || src[i] === ".")) i++;
-      out += `<span class="tok-num">${escHtml(src.slice(start, i))}</span>`;
+      out += span(ui.tokNum, escHtml(src.slice(start, i)));
       continue;
     }
     if (isIdentStart(ch) || ch === "$") {
@@ -248,9 +261,9 @@ export function highlightJs(src: string): string {
       while (i < n && (isIdentCont(src[i]) || src[i] === "$")) i++;
       const word = src.slice(start, i);
       if (JS_KEYWORDS.has(word)) {
-        out += `<span class="tok-kw">${word}</span>`;
+        out += span(ui.tokKw, word);
       } else if (src[i] === "(") {
-        out += `<span class="tok-fn">${escHtml(word)}</span>`;
+        out += span(ui.tokFn, word);
       } else {
         out += escHtml(word);
       }
