@@ -50,8 +50,10 @@ jobs:
           ./scripts/conformance.sh
 
       - name: Build playground & REPL site
-        working-directory: web
-        run: npm run build
+        run: |
+          command -v wasm-ld >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq lld)
+          bash scripts/build-wasm.sh web/public/oxide.wasm
+          npm --prefix web run build
 
       - name: Upload GitHub Pages artifact
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'

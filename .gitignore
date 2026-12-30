@@ -4,3 +4,11 @@ dist/
 node_modules/
 *.oxide_blood_tmp/
 
+# Generated website build outputs
+web/dist/
+web/src/app.js
+web/src/editor_core.js
+web/src/highlight.js
+web/src/repl_core.js
+web/public/*.wasm
+

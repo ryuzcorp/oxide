@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "npm run app && cp node_modules/ghostty-web/ghostty-vt.wasm public/ghostty-vt.wasm && vite",
+    "build": "npm run app && cp node_modules/ghostty-web/ghostty-vt.wasm public/ghostty-vt.wasm && vite build",
     "preview": "vite preview",
-    "app": "../bin/oxide build src/app.oxi -o src/app.js --lib && ../bin/oxide build src/repl_core.oxi -o src/repl_core.js --lib",
+    "app": "(cd .. && ./bin/oxide build web/src/app.oxi -o web/src/app.js --lib && ./bin/oxide build web/src/repl_core.oxi -o web/src/repl_core.js --lib)",
     "wasm": "bash ../scripts/build-wasm.sh ./public/oxide.wasm"
   },
   "dependencies": {
