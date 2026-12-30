@@ -1947,31 +1947,6 @@ function chevron_icon() {
   return __oxi.h("svg", [["width", "14"], ["height", "14"], ["view_box", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __oxi.listFromArray([__oxi.h("path", [["d", "m6 9 6 6 6-6"]], __oxi.listFromArray([]))]));
 }
 
-function theme_icon(mode) {
-  const __s0 = mode;
-  if ((__s0 === "dark")) {
-    return __oxi.h("svg", [["width", "15"], ["height", "15"], ["view_box", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __oxi.listFromArray([__oxi.h("circle", [["cx", "12"], ["cy", "12"], ["r", "4"]], __oxi.listFromArray([])), __oxi.h("path", [["d", "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"]], __oxi.listFromArray([]))]));
-  }
-  if (true) {
-    return __oxi.h("svg", [["width", "15"], ["height", "15"], ["view_box", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __oxi.listFromArray([__oxi.h("path", [["d", "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"]], __oxi.listFromArray([]))]));
-  }
-  return __oxi.assertFail("non-exhaustive case");
-}
-
-export function load_theme() {
-  const __s0 = __oxi.perform("Storage", "get", ["oxide.theme.v1"]);
-  if ((__s0 && __s0.$tag === "Some" && __s0.$a.length === 1)) {
-    const t = __s0.$a[0];
-    if (__oxi.eq(t, "light")) {
-      return "light";
-    }
-  }
-  if (true) {
-    return "dark";
-  }
-  return __oxi.assertFail("non-exhaustive case");
-}
-
 export function initial_model(theme_mode) {
   const __v0 = __oxi.npmCall(host, "default_code", [], false, false);
   const code = __v0;
@@ -1981,7 +1956,7 @@ export function initial_model(theme_mode) {
 
 export function update(m, msg) {
   const __v0 = m;
-  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 16))) __oxi.assertFail("web/src/app.oxi:529:3: pattern match failed");
+  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 16))) __oxi.assertFail("web/src/app.oxi:506:3: pattern match failed");
   const theme_mode = __v0.$a[0];
   const ex_id = __v0.$a[1];
   const code = __v0.$a[2];
@@ -2218,20 +2193,8 @@ export function update(m, msg) {
     }
     return __oxi.assertFail("non-exhaustive case");
   }
-  if ((__s1 && __s1.$tag === "ToggleTheme" && __s1.$a.length === 0)) {
-    const __v42 = (() => {
-    const __s41 = theme_mode;
-    if ((__s41 === "dark")) {
-      return "light";
-    }
-    if (true) {
-      return "dark";
-    }
-    return __oxi.assertFail("non-exhaustive case");
-  })();
-    const next_mode = __v42;
-    __oxi.perform("Storage", "set", ["oxide.theme.v1", next_mode]);
-    __oxi.npmCall(host, "repl_set_theme", [next_mode], false, false);
+  if ((__s1 && __s1.$tag === "SetTheme" && __s1.$a.length === 1)) {
+    const next_mode = __s1.$a[0];
     return __oxi.variant("AppModel", [next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor]);
   }
   if ((__s1 && __s1.$tag === "CopyResult" && __s1.$a.length === 0)) {
@@ -2250,7 +2213,7 @@ export function update(m, msg) {
 
 export function view(m, send) {
   const __v0 = m;
-  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 16))) __oxi.assertFail("web/src/app.oxi:663:3: pattern match failed");
+  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 16))) __oxi.assertFail("web/src/app.oxi:634:3: pattern match failed");
   const theme_mode = __v0.$a[0];
   const ex_id = __v0.$a[1];
   const code = __v0.$a[2];
@@ -2268,7 +2231,7 @@ export function view(m, send) {
   const copied = __v0.$a[14];
   const cursor = __v0.$a[15];
   const __v1 = cursor;
-  if (!((__v1 && __v1.$tag === "CursorPos" && __v1.$a.length === 2))) __oxi.assertFail("web/src/app.oxi:664:3: pattern match failed");
+  if (!((__v1 && __v1.$tag === "CursorPos" && __v1.$a.length === 2))) __oxi.assertFail("web/src/app.oxi:635:3: pattern match failed");
   const cur_line = __v1.$a[0];
   const cur_col = __v1.$a[1];
   const __v2 = __oxi.builtins["list.len"](diags);
@@ -2290,33 +2253,22 @@ export function view(m, send) {
   })();
   const wasm_badge_cls = __v5;
   const __v7 = (() => {
-    const __s6 = theme_mode;
-    if ((__s6 === "dark")) {
-      return "Switch to light theme";
-    }
-    if (true) {
-      return "Switch to dark theme";
-    }
-    return __oxi.assertFail("non-exhaustive case");
-  })();
-  const theme_title = __v7;
-  const __v9 = (() => {
-    const __s8 = copied;
-    if ((__s8 === true)) {
+    const __s6 = copied;
+    if ((__s6 === true)) {
       return "Copied!";
     }
-    if ((__s8 === false)) {
+    if ((__s6 === false)) {
       return "Copy";
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const copy_label = __v9;
-  const __v11 = (() => {
-    const __s10 = tab;
-    if ((__s10 === "js")) {
+  const copy_label = __v7;
+  const __v9 = (() => {
+    const __s8 = tab;
+    if ((__s8 === "js")) {
       return js_src;
     }
-    if ((__s10 === "diagnostics")) {
+    if ((__s8 === "diagnostics")) {
       return diags_raw;
     }
     if (true) {
@@ -2324,20 +2276,31 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const copy_payload = __v11;
-  const __v13 = (() => {
-    const __s12 = (diag_count > 0);
-    if ((__s12 === true)) {
+  const copy_payload = __v9;
+  const __v11 = (() => {
+    const __s10 = (diag_count > 0);
+    if ((__s10 === true)) {
       return __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["tab_badge"], false, false)]], __oxi.listFromArray([__oxi.fmt(diag_count)]));
     }
-    if ((__s12 === false)) {
+    if ((__s10 === false)) {
       return __oxi.builtins["ui.none"]();
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const diag_badge = __v13;
+  const diag_badge = __v11;
+  const __v13 = (() => {
+    const __s12 = __oxi.eq(tab, "output");
+    if ((__s12 === true)) {
+      return __oxi.npmCall(host, "cls", ["tab_active"], false, false);
+    }
+    if ((__s12 === false)) {
+      return __oxi.npmCall(host, "cls", ["tab_idle"], false, false);
+    }
+    return __oxi.assertFail("non-exhaustive case");
+  })();
+  const out_tab_cls = __v13;
   const __v15 = (() => {
-    const __s14 = __oxi.eq(tab, "output");
+    const __s14 = __oxi.eq(tab, "diagnostics");
     if ((__s14 === true)) {
       return __oxi.npmCall(host, "cls", ["tab_active"], false, false);
     }
@@ -2346,9 +2309,9 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const out_tab_cls = __v15;
+  const diag_tab_cls = __v15;
   const __v17 = (() => {
-    const __s16 = __oxi.eq(tab, "diagnostics");
+    const __s16 = __oxi.eq(tab, "js");
     if ((__s16 === true)) {
       return __oxi.npmCall(host, "cls", ["tab_active"], false, false);
     }
@@ -2357,20 +2320,20 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const diag_tab_cls = __v17;
+  const js_tab_cls = __v17;
   const __v19 = (() => {
-    const __s18 = __oxi.eq(tab, "js");
+    const __s18 = __oxi.eq(tab, "output");
     if ((__s18 === true)) {
-      return __oxi.npmCall(host, "cls", ["tab_active"], false, false);
+      return __oxi.npmCall(host, "cls", ["panel_active"], false, false);
     }
     if ((__s18 === false)) {
-      return __oxi.npmCall(host, "cls", ["tab_idle"], false, false);
+      return __oxi.npmCall(host, "cls", ["panel_hidden"], false, false);
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const js_tab_cls = __v19;
+  const out_panel_cls = __v19;
   const __v21 = (() => {
-    const __s20 = __oxi.eq(tab, "output");
+    const __s20 = __oxi.eq(tab, "diagnostics");
     if ((__s20 === true)) {
       return __oxi.npmCall(host, "cls", ["panel_active"], false, false);
     }
@@ -2379,9 +2342,9 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const out_panel_cls = __v21;
+  const diag_panel_cls = __v21;
   const __v23 = (() => {
-    const __s22 = __oxi.eq(tab, "diagnostics");
+    const __s22 = __oxi.eq(tab, "js");
     if ((__s22 === true)) {
       return __oxi.npmCall(host, "cls", ["panel_active"], false, false);
     }
@@ -2390,54 +2353,43 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const diag_panel_cls = __v23;
+  const js_panel_cls = __v23;
   const __v25 = (() => {
-    const __s24 = __oxi.eq(tab, "js");
+    const __s24 = wasm_ready;
     if ((__s24 === true)) {
-      return __oxi.npmCall(host, "cls", ["panel_active"], false, false);
-    }
-    if ((__s24 === false)) {
-      return __oxi.npmCall(host, "cls", ["panel_hidden"], false, false);
-    }
-    return __oxi.assertFail("non-exhaustive case");
-  })();
-  const js_panel_cls = __v25;
-  const __v27 = (() => {
-    const __s26 = wasm_ready;
-    if ((__s26 === true)) {
       return false;
     }
-    if ((__s26 === false)) {
+    if ((__s24 === false)) {
       return true;
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const is_disabled = __v27;
-  const __v28 = __oxi.builtins["float.round"](__oxi.npmCall(host, "example_count", [], false, false));
-  const ex_count = __v28;
-  const __v30 = (() => {
-    const __s29 = __oxi.eq(diag_count, 0);
-    if ((__s29 === true)) {
+  const is_disabled = __v25;
+  const __v26 = __oxi.builtins["float.round"](__oxi.npmCall(host, "example_count", [], false, false));
+  const ex_count = __v26;
+  const __v28 = (() => {
+    const __s27 = __oxi.eq(diag_count, 0);
+    if ((__s27 === true)) {
       return empty_panel("No errors", "Types, effects, exhaustiveness, and refinements verified.");
     }
-    if ((__s29 === false)) {
+    if ((__s27 === false)) {
       return __oxi.h("#fragment", [], __oxi.listFromArray([...__oxi.listToArray(build_diag_cards(diags, __oxi.EMPTY))]));
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const diag_content = __v30;
-  const __v33 = (() => {
-    const __s31 = (__oxi.eq(js_src, "") && (diag_count > 0));
-    if ((__s31 === true)) {
+  const diag_content = __v28;
+  const __v31 = (() => {
+    const __s29 = (__oxi.eq(js_src, "") && (diag_count > 0));
+    if ((__s29 === true)) {
       return __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["err_text"], false, false)]], __oxi.listFromArray([("Cannot emit JS — fix " + __oxi.fmt(diag_count) + " diagnostic(s) first.")]));
     }
-    if ((__s31 === false)) {
+    if ((__s29 === false)) {
       return (() => {
-    const __s32 = __oxi.eq(js_src, "");
-    if ((__s32 === true)) {
+    const __s30 = __oxi.eq(js_src, "");
+    if ((__s30 === true)) {
       return empty_panel("ES Module Output", "Select this tab to preview transpiled JavaScript.");
     }
-    if ((__s32 === false)) {
+    if ((__s30 === false)) {
       return __oxi.builtins["ui.raw"](highlight.js_html(js_src, __oxi.npmProp(host, "tok_cls", false, false)));
     }
     return __oxi.assertFail("non-exhaustive case");
@@ -2445,10 +2397,10 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const js_view_node = __v33;
-  const __v35 = (() => {
-    const __s34 = wasm_state;
-    if ((__s34 === "ok")) {
+  const js_view_node = __v31;
+  const __v33 = (() => {
+    const __s32 = wasm_state;
+    if ((__s32 === "ok")) {
       return __oxi.builtins["ui.none"]();
     }
     if (true) {
@@ -2456,19 +2408,19 @@ export function view(m, send) {
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const status_pill = __v35;
-  const __v37 = (() => {
-    const __s36 = __oxi.eq(session_meta, "");
-    if ((__s36 === true)) {
+  const status_pill = __v33;
+  const __v35 = (() => {
+    const __s34 = __oxi.eq(session_meta, "");
+    if ((__s34 === true)) {
       return __oxi.builtins["ui.none"]();
     }
-    if ((__s36 === false)) {
+    if ((__s34 === false)) {
       return __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __oxi.listFromArray([session_meta]));
     }
     return __oxi.assertFail("non-exhaustive case");
   })();
-  const repl_meta = __v37;
-  return __oxi.h("div", [["key", "app-shell"], ["class", __oxi.npmCall(host, "app_class", [theme_mode], false, false)], ["style", __oxi.npmCall(host, "app_style", [theme_mode], false, false)]], __oxi.listFromArray([__oxi.h("header", [["class", __oxi.npmCall(host, "cls", ["topbar"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["nav_group"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["brand"], false, false)], ["href", "./"]], __oxi.listFromArray([logo_icon(), __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["wordmark"], false, false)]], __oxi.listFromArray(["oxide"]))])), __oxi.h("nav", [["class", __oxi.npmCall(host, "cls", ["nav_root"], false, false)], ["aria-label", "Primary"]], __oxi.listFromArray([__oxi.h("ul", [["class", __oxi.npmCall(host, "cls", ["nav_list"], false, false)]], __oxi.listFromArray([__oxi.h("li", [["class", __oxi.npmCall(host, "cls", ["nav_item"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["nav_link_active"], false, false)], ["href", "./"], ["aria-current", "page"]], __oxi.listFromArray(["Playground"]))])), __oxi.h("li", [["class", __oxi.npmCall(host, "cls", ["nav_item"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["nav_link_idle"], false, false)], ["href", "./docs/"]], __oxi.listFromArray(["Docs"]))])), __oxi.h("li", [["class", __oxi.npmCall(host, "cls", ["nav_item"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["nav_link_idle"], false, false)], ["href", "https://github.com/ryuzcorp/oxide"], ["target", "_blank"], ["rel", "noreferrer"]], __oxi.listFromArray(["GitHub"]))]))]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["toolbar"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(cx_sel, "nativeSelectWrapper", [], false, false)], ["title", "Load an example program"]], __oxi.listFromArray([__oxi.h("select", [["id", "example-select"], ["aria-label", "Example program"], ["class", __oxi.npmCall(host, "cls", ["select"], false, false)], ["value", ex_id], ["on_change", ((ev) => {
+  const repl_meta = __v35;
+  return __oxi.h("div", [["key", "app-shell"], ["class", __oxi.npmCall(host, "app_class", [theme_mode], false, false)], ["style", __oxi.npmCall(host, "app_style", [theme_mode], false, false)]], __oxi.listFromArray([__oxi.h("header", [["class", __oxi.npmCall(host, "cls", ["topbar"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["nav_group"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["brand"], false, false)], ["href", "./"]], __oxi.listFromArray([logo_icon(), __oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["wordmark"], false, false)]], __oxi.listFromArray(["oxide"]))])), __oxi.h("nav", [["class", __oxi.npmCall(host, "cls", ["nav_root"], false, false)], ["aria-label", "Primary"]], __oxi.listFromArray([__oxi.h("ul", [["class", __oxi.npmCall(host, "cls", ["nav_list"], false, false)]], __oxi.listFromArray([__oxi.h("li", [["class", __oxi.npmCall(host, "cls", ["nav_item"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["nav_link_active"], false, false)], ["href", "./"], ["aria-current", "page"]], __oxi.listFromArray(["Playground"]))])), __oxi.h("li", [["class", __oxi.npmCall(host, "cls", ["nav_item"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["nav_link_idle"], false, false)], ["href", "./docs/"]], __oxi.listFromArray(["Docs"]))])), __oxi.h("li", [["class", __oxi.npmCall(host, "cls", ["nav_item"], false, false)]], __oxi.listFromArray([__oxi.h("a", [["class", __oxi.npmCall(host, "cls", ["nav_link_idle"], false, false)], ["href", "https://github.com/ryuzcorp/oxide"], ["target", "_blank"], ["rel", "noreferrer"]], __oxi.listFromArray(["GitHub"]))]))]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["toolbar"], false, false)]], __oxi.listFromArray([status_pill, __oxi.h("div", [["class", __oxi.npmCall(cx_sel, "nativeSelectWrapper", [], false, false)], ["title", "Load an example program"]], __oxi.listFromArray([__oxi.h("select", [["id", "example-select"], ["aria-label", "Example program"], ["class", __oxi.npmCall(host, "cls", ["select"], false, false)], ["value", ex_id], ["on_change", ((ev) => {
     return send(__oxi.variant("SelectExample", [__oxi.getProp(ev, "value")]));
   })]], __oxi.listFromArray([...__oxi.listToArray(build_options(0, ex_count, __oxi.EMPTY))])), __oxi.h("span", [["class", __oxi.npmCall(cx_sel, "nativeSelectIcon", [], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([chevron_icon()]))])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_run"], false, false)], ["disabled", is_disabled], ["title", "Run main() (Ctrl/Cmd+Enter)"], ["on_click", ((_ev) => {
     return send(__oxi.variant("RunCode", []));
@@ -2478,31 +2430,29 @@ export function view(m, send) {
     return send(__oxi.variant("TestCode", []));
   })]], __oxi.listFromArray(["Test"])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_quiet"], false, false)], ["disabled", is_disabled], ["title", "Format code (Ctrl/Cmd+Shift+F)"], ["on_click", ((_ev_3) => {
     return send(__oxi.variant("FormatCode", []));
-  })]], __oxi.listFromArray(["Format"]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["status_group"], false, false)]], __oxi.listFromArray([status_pill, __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_theme"], false, false)], ["title", theme_title], ["aria-label", "Toggle theme"], ["on_click", ((_ev_4) => {
-    return send(__oxi.variant("ToggleTheme", []));
-  })]], __oxi.listFromArray([theme_icon(theme_mode)]))]))])), __oxi.h("main", [["id", "workspace"], ["class", __oxi.npmCall(host, "cls", ["workspace"], false, false)]], __oxi.listFromArray([__oxi.h("section", [["id", "upper-pane"], ["class", __oxi.npmCall(host, "cls", ["upper_pane"], false, false)], ["style", __oxi.npmCall(host, "upper_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-pane"], ["class", __oxi.npmCall(host, "cls", ["editor_pane"], false, false)], ["style", __oxi.npmCall(host, "editor_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)], ["title", "Ctrl/Cmd+Enter to run · Ctrl/Cmd+/ to comment · Ctrl/Cmd+D to duplicate · Ctrl/Cmd+Shift+F to format"]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_title"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["dot_oxide"], false, false)]], __oxi.listFromArray([])), __oxi.h("span", [], __oxi.listFromArray(["main.oxi"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["id", "cursor-pos"]], __oxi.listFromArray([("Ln " + __oxi.fmt(cur_line) + ", Col " + __oxi.fmt(cur_col))]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_body"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-gutter"], ["class", __oxi.npmCall(host, "cls", ["gutter"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([...__oxi.listToArray(build_gutter(1, total_lines, cur_line, diags, __oxi.EMPTY))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_stage"], false, false)]], __oxi.listFromArray([__oxi.h("pre", [["id", "highlight-layer"], ["class", __oxi.npmCall(host, "cls", ["highlight_layer"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([__oxi.builtins["ui.raw"](highlight.oxide_html(code, __oxi.npmProp(host, "tok_cls", false, false)))])), __oxi.h("textarea", [["id", "editor-input"], ["class", __oxi.npmCall(host, "cls", ["editor_input"], false, false)], ["wrap", "off"], ["spellcheck", "false"], ["autocapitalize", "off"], ["autocomplete", "off"], ["autocorrect", "off"], ["aria-label", "Oxide source editor"], ["value", code], ["on_input", ((ev_1) => {
+  })]], __oxi.listFromArray(["Format"]))]))]))])), __oxi.h("main", [["id", "workspace"], ["class", __oxi.npmCall(host, "cls", ["workspace"], false, false)]], __oxi.listFromArray([__oxi.h("section", [["id", "upper-pane"], ["class", __oxi.npmCall(host, "cls", ["upper_pane"], false, false)], ["style", __oxi.npmCall(host, "upper_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-pane"], ["class", __oxi.npmCall(host, "cls", ["editor_pane"], false, false)], ["style", __oxi.npmCall(host, "editor_flex_style", [], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)], ["title", "Ctrl/Cmd+Enter to run · Ctrl/Cmd+/ to comment · Ctrl/Cmd+D to duplicate · Ctrl/Cmd+Shift+F to format"]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_title"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["dot_oxide"], false, false)]], __oxi.listFromArray([])), __oxi.h("span", [], __oxi.listFromArray(["main.oxi"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["id", "cursor-pos"]], __oxi.listFromArray([("Ln " + __oxi.fmt(cur_line) + ", Col " + __oxi.fmt(cur_col))]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_body"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["id", "editor-gutter"], ["class", __oxi.npmCall(host, "cls", ["gutter"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([...__oxi.listToArray(build_gutter(1, total_lines, cur_line, diags, __oxi.EMPTY))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["editor_stage"], false, false)]], __oxi.listFromArray([__oxi.h("pre", [["id", "highlight-layer"], ["class", __oxi.npmCall(host, "cls", ["highlight_layer"], false, false)], ["aria-hidden", "true"]], __oxi.listFromArray([__oxi.builtins["ui.raw"](highlight.oxide_html(code, __oxi.npmProp(host, "tok_cls", false, false)))])), __oxi.h("textarea", [["id", "editor-input"], ["class", __oxi.npmCall(host, "cls", ["editor_input"], false, false)], ["wrap", "off"], ["spellcheck", "false"], ["autocapitalize", "off"], ["autocomplete", "off"], ["autocorrect", "off"], ["aria-label", "Oxide source editor"], ["value", code], ["on_input", ((ev_1) => {
     send(__oxi.variant("EditCode", [__oxi.getProp(ev_1, "value")]));
     sync_cursor(__oxi.getProp(ev_1, "value"));
     return __oxi.npmCall(host, "sync_scroll", [], false, false);
-  })], ["on_click", ((_ev_5) => {
+  })], ["on_click", ((_ev_4) => {
     return sync_cursor(code);
-  })], ["on_keyup", ((_ev_6) => {
+  })], ["on_keyup", ((_ev_5) => {
     return sync_cursor(code);
-  })], ["on_scroll", ((_ev_7) => {
+  })], ["on_scroll", ((_ev_6) => {
     return __oxi.npmCall(host, "sync_scroll", [], false, false);
   })], ["on_keydown", ((ev_2) => {
     return handle_editor_keydown(ev_2, code, send);
   })]], __oxi.listFromArray([code]))]))]))])), __oxi.h("div", [["id", "splitter-v"], ["class", __oxi.npmCall(host, "cls", ["splitter_v"], false, false)], ["role", "separator"], ["aria-orientation", "vertical"], ["tabindex", "0"], ["title", "Drag to resize · Double-click to reset"], ["on_pointerdown", ((ev_3) => {
     return __oxi.npmCall(host, "start_drag_v", [ev_3], false, false);
-  })], ["on_dblclick", ((_ev_8) => {
+  })], ["on_dblclick", ((_ev_7) => {
     return __oxi.npmCall(host, "reset_split_v", [], false, false);
-  })]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(cx_res, "resizableHandleGrip", [], false, false)]], __oxi.listFromArray([]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["result_pane"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["tabs_list"], false, false)], ["role", "tablist"]], __oxi.listFromArray([__oxi.h("button", [["type", "button"], ["class", out_tab_cls], ["role", "tab"], ["aria-selected", __oxi.eq(tab, "output")], ["on_click", ((_ev_9) => {
+  })]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(cx_res, "resizableHandleGrip", [], false, false)]], __oxi.listFromArray([]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["result_pane"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["tabs_list"], false, false)], ["role", "tablist"]], __oxi.listFromArray([__oxi.h("button", [["type", "button"], ["class", out_tab_cls], ["role", "tab"], ["aria-selected", __oxi.eq(tab, "output")], ["on_click", ((_ev_8) => {
     return send(__oxi.variant("SetTab", ["output"]));
-  })]], __oxi.listFromArray(["Output"])), __oxi.h("button", [["type", "button"], ["class", diag_tab_cls], ["role", "tab"], ["aria-selected", __oxi.eq(tab, "diagnostics")], ["on_click", ((_ev_10) => {
+  })]], __oxi.listFromArray(["Output"])), __oxi.h("button", [["type", "button"], ["class", diag_tab_cls], ["role", "tab"], ["aria-selected", __oxi.eq(tab, "diagnostics")], ["on_click", ((_ev_9) => {
     return send(__oxi.variant("SetTab", ["diagnostics"]));
-  })]], __oxi.listFromArray(["Diagnostics", diag_badge])), __oxi.h("button", [["type", "button"], ["class", js_tab_cls], ["role", "tab"], ["aria-selected", __oxi.eq(tab, "js")], ["on_click", ((_ev_11) => {
+  })]], __oxi.listFromArray(["Diagnostics", diag_badge])), __oxi.h("button", [["type", "button"], ["class", js_tab_cls], ["role", "tab"], ["aria-selected", __oxi.eq(tab, "js")], ["on_click", ((_ev_10) => {
     return send(__oxi.variant("SetTab", ["js"]));
-  })]], __oxi.listFromArray(["JS"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_actions"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["pane_meta"], false, false)]], __oxi.listFromArray([timing])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Copy current result"], ["on_click", ((_ev_12) => {
+  })]], __oxi.listFromArray(["JS"]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_actions"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["pane_meta"], false, false)]], __oxi.listFromArray([timing])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Copy current result"], ["on_click", ((_ev_11) => {
     return __oxi.npmCall(host, "copy_text", [copy_payload, (() => {
     return send(__oxi.variant("CopyResult", []));
   }), (() => {
@@ -2510,24 +2460,27 @@ export function view(m, send) {
   })], false, false);
   })]], __oxi.listFromArray([copy_label]))]))])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["scroll_area"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["scroll_viewport"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", out_panel_cls], ["role", "tabpanel"]], __oxi.listFromArray([__oxi.h("pre", [["class", __oxi.npmCall(host, "cls", ["output_view"], false, false)]], __oxi.listFromArray([render_output_panel(out_view)]))])), __oxi.h("div", [["class", diag_panel_cls], ["role", "tabpanel"]], __oxi.listFromArray([__oxi.h("div", [["id", "diag-list"], ["class", __oxi.npmCall(host, "cls", ["diag_list"], false, false)]], __oxi.listFromArray([diag_content]))])), __oxi.h("div", [["class", js_panel_cls], ["role", "tabpanel"]], __oxi.listFromArray([__oxi.h("pre", [["class", __oxi.npmCall(host, "cls", ["js_view"], false, false)]], __oxi.listFromArray([__oxi.h("code", [], __oxi.listFromArray([js_view_node]))]))]))]))]))]))])), __oxi.h("div", [["id", "splitter-h"], ["class", __oxi.npmCall(host, "cls", ["splitter_h"], false, false)], ["role", "separator"], ["aria-orientation", "horizontal"], ["tabindex", "0"], ["title", "Drag to resize · Double-click to reset"], ["on_pointerdown", ((ev_4) => {
     return __oxi.npmCall(host, "start_drag_h", [ev_4], false, false);
-  })], ["on_dblclick", ((_ev_13) => {
+  })], ["on_dblclick", ((_ev_12) => {
     return __oxi.npmCall(host, "reset_split_h", [], false, false);
-  })]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["grip_h"], false, false)]], __oxi.listFromArray([]))])), __oxi.h("section", [["class", __oxi.npmCall(host, "cls", ["repl_pane"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_title"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["dot_green"], false, false)]], __oxi.listFromArray([])), __oxi.h("span", [], __oxi.listFromArray(["REPL"])), repl_meta])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_actions"], false, false)], ["role", "group"], ["aria-label", "REPL commands"]], __oxi.listFromArray([__oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Load editor code into REPL"], ["on_click", ((_ev_14) => {
+  })]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["grip_h"], false, false)]], __oxi.listFromArray([]))])), __oxi.h("section", [["class", __oxi.npmCall(host, "cls", ["repl_pane"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_header"], false, false)]], __oxi.listFromArray([__oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_title"], false, false)]], __oxi.listFromArray([__oxi.h("span", [["class", __oxi.npmCall(host, "cls", ["dot_green"], false, false)]], __oxi.listFromArray([])), __oxi.h("span", [], __oxi.listFromArray(["REPL"])), repl_meta])), __oxi.h("div", [["class", __oxi.npmCall(host, "cls", ["pane_actions"], false, false)], ["role", "group"], ["aria-label", "REPL commands"]], __oxi.listFromArray([__oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Load editor code into REPL"], ["on_click", ((_ev_13) => {
     return send(__oxi.variant("ReplCmd", [":load"]));
-  })]], __oxi.listFromArray([":load"])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Run main()"], ["on_click", ((_ev_15) => {
+  })]], __oxi.listFromArray([":load"])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Run main()"], ["on_click", ((_ev_14) => {
     return send(__oxi.variant("ReplCmd", [":run"]));
-  })]], __oxi.listFromArray([":run"])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Clear terminal"], ["on_click", ((_ev_16) => {
+  })]], __oxi.listFromArray([":run"])), __oxi.h("button", [["type", "button"], ["class", __oxi.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Clear terminal"], ["on_click", ((_ev_15) => {
     return send(__oxi.variant("ReplCmd", [":clear"]));
   })]], __oxi.listFromArray([":clear"]))]))])), __oxi.h("div", [["key", "terminal-container"], ["id", "terminal-container"], ["data-oxi-ignore", "true"], ["class", __oxi.npmCall(host, "cls", ["terminal_wrap"], false, false)]], __oxi.listFromArray([]))]))]))]));
 }
 
 export function main() {
-  const __v0 = load_theme();
+  const __v0 = __oxi.npmCall(host, "system_theme", [], false, false);
   const mode = __v0;
   const __v1 = initial_model(mode);
   const init_m = __v1;
   return __oxi.withProviders([["Renderer", __oxi.makeMock("WebRenderer", null)]], () => {
     return __oxi.builtins["ui.mount_app"]("#app", init_m, update, view, ((send) => {
+    __oxi.npmCall(host, "watch_system_theme", [((next_mode) => {
+    return send(__oxi.variant("SetTheme", [next_mode]));
+  })], false, false);
     return __oxi.npmCall(host, "boot_runtime", [mode, ((label) => {
     return send(__oxi.variant("WasmReady", [label]));
   }), ((err) => {

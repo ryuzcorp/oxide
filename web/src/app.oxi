@@ -48,7 +48,7 @@ pub type Msg {
   TestCode
   FormatCode
   SetTab(String)
-  ToggleTheme
+  SetTheme(String)
   CopyResult
   ResetCopyLabel
   ReplCmd(String)
@@ -496,36 +496,13 @@ fn chevron_icon() -> View {
   </svg>
 }
 
-fn theme_icon(mode: String) -> View {
-  case mode {
-    "dark" -> <svg width="15" height="15" view_box="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="4"></circle>
-      <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-    </svg>
-    _ -> <svg width="15" height="15" view_box="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path>
-    </svg>
-  }
-}
-
-pub fn load_theme() -> String
-  needs { Storage }
-{
-  case local_storage.get("oxide.theme.v1") {
-    .Some(t) if t == "light" -> "light"
-    _ -> "dark"
-  }
-}
-
 pub fn initial_model(theme_mode: String) -> AppModel {
   let code = host.default_code()
   host.set_code_ref(code)
   .AppModel(theme_mode, "hello", code, "output", "Loading…", False, .OutIdle("Loading runtime…"), [], "", "[]", "", "", "", "loading", False, .CursorPos(1, 1))
 }
 
-pub fn update(m: AppModel, msg: Msg) -> AppModel
-  needs { Storage }
-{
+pub fn update(m: AppModel, msg: Msg) -> AppModel {
   let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor) = m
   case msg {
     .WasmReady(label) -> {
@@ -639,13 +616,7 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
       }
       False -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
     }
-    .ToggleTheme -> {
-      let next_mode = case theme_mode {
-        "dark" -> "light"
-        _ -> "dark"
-      }
-      local_storage.set("oxide.theme.v1", next_mode)
-      host.repl_set_theme(next_mode)
+    .SetTheme(next_mode) -> {
       .AppModel(next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
     }
     .CopyResult -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, True, cursor)
@@ -668,10 +639,6 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
     "ok" -> host.cls("badge_success")
     "err" -> host.cls("badge_error")
     _ -> host.cls("badge_secondary")
-  }
-  let theme_title = case theme_mode {
-    "dark" -> "Switch to light theme"
-    _ -> "Switch to dark theme"
   }
   let copy_label = case copied {
     True -> "Copied!"
@@ -756,6 +723,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
         </nav>
       </div>
       <div class={host.cls("toolbar")}>
+        {status_pill}
         <div class={cx_sel.native_select_wrapper()} title="Load an example program">
           <select id="example-select" aria-label="Example program" class={host.cls("select")} value={ex_id} on_change={fn(ev: Event) -> Nil {
             send(.SelectExample(ev.value))
@@ -777,12 +745,6 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
             send(.FormatCode)
           }}>{"Format"}</button>
         </div>
-      </div>
-      <div class={host.cls("status_group")}>
-        {status_pill}
-        <button type="button" class={host.cls("btn_theme")} title={theme_title} aria-label="Toggle theme" on_click={fn(_ev: Event) -> Nil {
-          send(.ToggleTheme)
-        }}>{theme_icon(theme_mode)}</button>
       </div>
     </header>
     <main id="workspace" class={host.cls("workspace")}>
@@ -901,12 +863,15 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
 }
 
 pub fn main() -> Nil
-  needs { Renderer, Storage, Dom }
+  needs { Renderer, Dom }
 {
-  let mode = load_theme()
+  let mode = host.system_theme()
   let init_m = initial_model(mode)
   provide { Renderer: WebRenderer } {
     ui.mount_app("#app", init_m, update, view, fn(send: fn(Msg) -> Nil) -> Nil {
+      host.watch_system_theme(fn(next_mode: String) -> Nil {
+        send(.SetTheme(next_mode))
+      })
       host.boot_runtime(mode, fn(label: String) -> Nil {
         send(.WasmReady(label))
       }, fn(err: String) -> Nil {

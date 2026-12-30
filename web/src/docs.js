@@ -19,11 +19,8 @@ if (import.meta.env.DEV) {
   import("virtual:stylex:runtime");
 }
 
-const THEME_KEY = "oxide.theme.v1";
 const PREFILL_KEY = "oxide.playground.prefill";
 
-const SUN_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/></svg>`;
-const MOON_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>`;
 const LOGO_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" style="flex:0 0 auto;display:block"><rect x="2" y="2" width="20" height="20" rx="5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-width="1.6"/><path d="M7.5 8.5l4 3.5-4 3.5M13 15.5h3.5" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 const sx = (...s) => stylex.props(...s).className ?? "";
@@ -185,32 +182,23 @@ function parseMarkdown(md) {
   return { html: out.join("\n"), toc };
 }
 
-function loadTheme() {
-  try {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") return saved;
-  } catch { /* ignore */ }
-  return "dark";
+function systemTheme() {
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
 }
 
 function main() {
   const root = document.getElementById("docs-app");
   if (!root) return;
 
-  let mode = loadTheme();
   const { html, toc } = parseMarkdown(docsMd);
 
   const applyTheme = (m) => {
-    mode = m;
-    try { localStorage.setItem(THEME_KEY, m); } catch { /* ignore */ }
     const syn = m === "dark" ? oxideDarkSyntax : oxideLightSyntax;
     root.className = `${theme(m)} ${stylex.props(docsUi.shell, syn).className}`;
     const vars = themeVars(getCoatxOverrides(m));
     if (vars) {
       for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
     }
-    const btn = document.getElementById("docs-theme-btn");
-    if (btn) btn.innerHTML = m === "dark" ? SUN_ICON : MOON_ICON;
   };
 
   root.innerHTML = `
@@ -228,9 +216,6 @@ function main() {
           </ul>
         </nav>
       </div>
-      <div class="${sx(docsUi.navActions)}">
-        <button type="button" id="docs-theme-btn" class="${button({ variant: "ghost", size: "iconSm" })}" aria-label="Toggle theme"></button>
-      </div>
     </header>
     <div class="${sx(docsUi.body)}">
       <aside class="${sx(docsUi.sidebar)}">
@@ -245,10 +230,9 @@ function main() {
     </div>
   `;
 
-  applyTheme(mode);
-
-  document.getElementById("docs-theme-btn")?.addEventListener("click", () => {
-    applyTheme(mode === "dark" ? "light" : "dark");
+  applyTheme(systemTheme());
+  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", (ev) => {
+    applyTheme(ev.matches ? "dark" : "light");
   });
 
   const filterInput = document.getElementById("toc-filter");

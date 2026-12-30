@@ -62,9 +62,7 @@ const CLS_MAP = {
   btn_run: () => button({ variant: "default", size: "sm" }),
   btn_quiet: () => button({ variant: "ghost", size: "sm" }),
   btn_outline: () => button({ variant: "outline", size: "sm" }),
-  btn_theme: () => button({ variant: "ghost", size: "iconSm" }),
   btn_mini: () => cx(button({ variant: "ghost", size: "xs" }), sx(ui.replCmdBtn)),
-  status_group: () => sx(ui.statusGroup),
   badge_secondary: () => badge({ variant: "secondary" }),
   badge_success: () => badge({ variant: "success" }),
   badge_error: () => badge({ variant: "destructive" }),
@@ -175,6 +173,21 @@ export function wasm_check(code) { return runtime ? JSON.stringify(runtime.check
 export function wasm_test(code) { return runtime ? JSON.stringify(runtime.test(String(code))) : "{}"; }
 export function wasm_fmt(code) { return runtime ? JSON.stringify(runtime.format(String(code))) : "{}"; }
 export function wasm_build_js(code) { return runtime ? JSON.stringify(runtime.buildJs(String(code))) : "{}"; }
+
+export function system_theme() {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+}
+export function watch_system_theme(onChange) {
+  if (typeof window === "undefined" || !window.matchMedia) return null;
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const handler = (ev) => {
+    const mode = ev.matches ? "dark" : "light";
+    repl?.setTheme(mode);
+    onChange(mode);
+  };
+  mq.addEventListener?.("change", handler);
+  return null;
+}
 
 export function boot_runtime(initialTheme, onWasmReady, onWasmErr, onSession) {
   const container = document.getElementById("terminal-container");

@@ -19,11 +19,7 @@ export const ui = stylex.create({
   topbar: {
     height: "3.25rem",
     flex: "0 0 3.25rem",
-    display: {
-      default: "grid",
-      [MOBILE]: "flex",
-    },
-    gridTemplateColumns: "1fr auto 1fr",
+    display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
     gap: "0.75rem",
@@ -38,7 +34,6 @@ export const ui = stylex.create({
     alignItems: "center",
     gap: "1rem",
     minWidth: 0,
-    justifySelf: "start",
   },
   brand: {
     display: "flex",
@@ -69,8 +64,8 @@ export const ui = stylex.create({
   toolbar: {
     display: "flex",
     alignItems: "center",
-    justifySelf: "center",
     gap: "0.375rem",
+    flexShrink: 0,
   },
   toolbarActions: {
     display: "flex",
@@ -81,12 +76,6 @@ export const ui = stylex.create({
     minWidth: "9.25rem",
     fontFamily: fonts.mono,
     fontSize: "0.75rem",
-  },
-  statusGroup: {
-    display: "flex",
-    alignItems: "center",
-    justifySelf: "end",
-    gap: "0.375rem",
   },
   navMenuLink: {
     flexDirection: "row",

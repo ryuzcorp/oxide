@@ -48,11 +48,6 @@ export const docsUi = stylex.create({
     fontSize: "0.9375rem",
     letterSpacing: "-0.025em",
   },
-  navActions: {
-    display: "flex",
-    alignItems: "center",
-    gap: "0.375rem",
-  },
   body: {
     flex: "1 1 auto",
     display: "flex",
