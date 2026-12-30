@@ -38,6 +38,10 @@ jobs:
       - name: Build oxide
         run: blood build oxide.main -o bin/oxide --opt 2
 
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
       - name: Format, check, test examples & conformance
         run: |
           ./bin/oxide fmt --check examples tests/conformance web/src
@@ -47,9 +51,7 @@ jobs:
 
       - name: Build playground & REPL site
         working-directory: web
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
+        run: npm run build
 
       - name: Upload GitHub Pages artifact
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
