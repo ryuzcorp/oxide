@@ -595,9 +595,14 @@ priv fn TsParser.parse_intersection_type(mut p: TsParser) -> DtsType {
         p.advance()
     }
     let first = p.parse_postfix_type()
+    let is_intersection = false
     while p.cur() is .Amp {
         p.advance()
+        is_intersection = true
         let _ = p.parse_postfix_type()
+    }
+    if is_intersection {
+        return .Named { name: "JsUnknown", args: [] }
     }
     first
 }
@@ -1576,38 +1581,86 @@ priv fn TsParser.parse_namespace_into_static(mut p: TsParser, mut reg: DtsRegist
 // `node_modules` & `package.json` `.d.ts` Resolution
 // =========================================================================
 
+priv fn skip_json_ws_dts(s: str, mut pos: u64) {
+    while pos < s.len() {
+        let b = s.byte(pos)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' { pos = pos + 1 } else { break }
+    }
+}
+
+priv fn read_json_str_dts(s: str, mut pos: u64) -> Option<str> {
+    if pos >= s.len() || s.byte(pos) != '"' { return .None }
+    pos = pos + 1
+    let start = pos
+    while pos < s.len() {
+        let b = s.byte(pos)
+        if b == '\\' && pos + 1 < s.len() {
+            pos = pos + 2
+        } else if b == '"' {
+            let v: view str = s[start..pos]
+            pos = pos + 1
+            return .Some(v.to_owned())
+        } else {
+            pos = pos + 1
+        }
+    }
+    .None
+}
+
+priv fn skip_json_val_dts(s: str, mut pos: u64) {
+    skip_json_ws_dts(s, mut pos)
+    if pos >= s.len() { return }
+    let b = s.byte(pos)
+    if b == '"' {
+        let _ = read_json_str_dts(s, mut pos)
+        return
+    }
+    if b == '{' || b == '[' {
+        let depth: u32 = 0
+        while pos < s.len() {
+            let ch = s.byte(pos)
+            if ch == '"' {
+                let _ = read_json_str_dts(s, mut pos)
+                continue
+            }
+            if ch == '{' || ch == '[' { depth = depth + 1 }
+            else if ch == '}' || ch == ']' {
+                depth = depth - 1
+                pos = pos + 1
+                if depth == 0 { return }
+                continue
+            }
+            pos = pos + 1
+        }
+        return
+    }
+    while pos < s.len() {
+        let ch = s.byte(pos)
+        if ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+            return
+        }
+        pos = pos + 1
+    }
+}
+
 priv fn extract_json_string_field(json_src: str, key: str) -> Option<str> {
-    let needle = "\"${key}\""
     let pos: u64 = 0
+    skip_json_ws_dts(json_src, mut pos)
+    if pos >= json_src.len() || json_src.byte(pos) != '{' { return .None }
+    pos = pos + 1
     while pos < json_src.len() {
-        let rest_v: view str = json_src[pos..json_src.len()]
-        let rel_idx = try { rest_v.to_owned().find(needle)? } catch { _ => return .None }
-        let after = pos + rel_idx + needle.len()
-        let k = after
-        while k < json_src.len() && (json_src.byte(k) == ' ' || json_src.byte(k) == '\t' || json_src.byte(k) == '\r' || json_src.byte(k) == '\n') {
-            k = k + 1
+        skip_json_ws_dts(json_src, mut pos)
+        if pos >= json_src.len() || json_src.byte(pos) == '}' { return .None }
+        if json_src.byte(pos) == ',' { pos = pos + 1; continue }
+        let k = read_json_str_dts(json_src, mut pos)?
+        skip_json_ws_dts(json_src, mut pos)
+        if pos >= json_src.len() || json_src.byte(pos) != ':' { return .None }
+        pos = pos + 1
+        skip_json_ws_dts(json_src, mut pos)
+        if k == key {
+            return read_json_str_dts(json_src, mut pos)
         }
-        if k < json_src.len() && json_src.byte(k) == ':' {
-            k = k + 1
-            while k < json_src.len() && (json_src.byte(k) == ' ' || json_src.byte(k) == '\t' || json_src.byte(k) == '\r' || json_src.byte(k) == '\n') {
-                k = k + 1
-            }
-            if k < json_src.len() && json_src.byte(k) == '"' {
-                let end = k + 1
-                while end < json_src.len() && json_src.byte(end) != '"' {
-                    if json_src.byte(end) == '\\' && end + 1 < json_src.len() {
-                        end = end + 2
-                    } else {
-                        end = end + 1
-                    }
-                }
-                if end < json_src.len() {
-                    let val_v: view str = json_src[k + 1..end]
-                    return .Some(val_v.to_owned())
-                }
-            }
-        }
-        pos = after
+        skip_json_val_dts(json_src, mut pos)
     }
     .None
 }

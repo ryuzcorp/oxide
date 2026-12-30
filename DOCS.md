@@ -514,7 +514,7 @@ Oxide supports JSX-like syntax as typed sugar over component function calls and 
 
 ### Component Calls
 
-Lowercase `snake_case` tags matching a function in scope (or qualified `<mod.comp ... />`) compile directly to typed function calls:
+- **Component tags:** `PascalCase` tags (`<Header />`, `<Badge />`, `<NavBar />`) resolve to matching `snake_case` functions (`fn header`, `fn badge`, `fn nav_bar`) so user functions can **never** shadow standard HTML5 tags (`<header>`, `<footer>`, `<nav>`, `<button>`, `<table>`, `<input>`, etc.). Non-HTML lowercase tags also still resolve for backward compatibility.
 
 ```gleam
 pub fn badge(label: String, count: Int, tone: Option(String)) -> VNode {
@@ -938,6 +938,7 @@ Effect-inspired modules for secret safety, unit-safe time, deterministic retries
 | `E0403` | Failures | Unhandled fallible call (missing `?`/`try`) or failing with an undeclared error type. |
 | `E0404` | Handlers | Invalid handler expression or handler missing a required effect operation. |
 | `E0405` | Failures | `?` applied to an infallible expression that is not a `Result(a, e)`. |
+| `E0406` | Failures | Single `try` block catches multiple distinct failure types (wrap each call separately). |
 | `E0500` | CLI | Missing CLI path argument (in `--json` mode). |
 | `E0501` | Entry Point | Missing, private, or parameterized `pub fn main() -> Nil` in `oxide run`. |
 

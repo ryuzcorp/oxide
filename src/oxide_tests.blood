@@ -849,10 +849,107 @@ pub fn main() -> Nil needs { Console } {
     let loaded = load_single_source("native.ox", src)
     let checked = check_program(move loaded)
     assert checked.diagnostics.len() == 0
-    let blood_code = transpile_program_blood(checked)
+    let blood_code = transpile_program_blood(move checked)
     assert blood_code.contains("enum Greeting {")
-    assert blood_code.contains("loop (n: i64 = __in_n, acc: i64 = __in_acc)")
+    assert blood_code.contains("loop (n: i64 = __in_n.clone(), acc: i64 = __in_acc.clone())")
     assert blood_code.contains("continue(")
     assert blood_code.contains("std.path.join(")
     assert blood_code.contains("provide { std.sys.Host }")
+}
+
+test "roast fixes: guarded case fallthrough in Blood backend and multi-error try E0406" {
+    let guard_src = r#"
+pub fn classify(status: Int) -> String {
+  case status {
+    200 -> "ok"
+    code if code >= 400 && code < 500 -> "client error: ${code}"
+    code if code >= 500 -> "server error: ${code}"
+    _ -> "other"
+  }
+}
+pub fn main() -> Nil needs { Console } {
+  Console.print("${classify(200)}|${classify(404)}|${classify(503)}|${classify(302)}")
+}
+"#
+    let checked = check_program(load_single_source("guard.ox", guard_src))
+    assert checked.diagnostics.len() == 0
+    let blood_code = transpile_program_blood(move checked)
+    assert blood_code.contains("loop {")
+    assert blood_code.contains("break \"client error: $${code}\"")
+    assert !blood_code.contains("else { ox_unreachable() }\n}")
+
+    // Multi-error `try` must reject with E0406 instead of dropping `caught[1..]`
+    let multi_try = check_src(r#"
+pub fn both() -> Int fails { IoError, ParseError } {
+  let _ = Fs.read_text("x")?
+  fail .ParseError("bad")
+}
+pub fn main() -> Nil needs { Fs } {
+  let _ = try both()
+  Nil
+}
+"#)
+    let saw_e0406 = false
+    for i in 0..multi_try.diagnostics.len() {
+        if multi_try.diagnostics[i].code == "E0406" {
+            saw_e0406 = true
+        }
+    }
+    assert saw_e0406
+}
+
+test "closure effect inference, PascalCase JSX disambiguation, and .d.ts intersection JsUnknown" {
+    // 1. Unannotated closure performing `Console.print` must infer `needs { Console }` and fail caller lacking it
+    let missing_eff = check_src(r#"
+pub fn bad(xs: List(String)) -> List(String) {
+  xs |> list.map(fn(x: String) -> String {
+    Console.print(x)
+    x
+  })
+}
+"#)
+    assert missing_eff.diagnostics.len() == 1
+    assert missing_eff.diagnostics[0].code == "E0402"
+    assert missing_eff.diagnostics[0].message.contains("Console")
+
+    // 2. Same unannotated closure succeeds when caller declares `needs { Console }`
+    let ok_eff = check_src(r#"
+pub fn ok(xs: List(String)) -> List(String) needs { Console } {
+  xs |> list.map(fn(x: String) -> String {
+    Console.print(x)
+    x
+  })
+}
+"#)
+    assert ok_eff.diagnostics.len() == 0
+
+    // 3. `<Header />` calls `fn header` while `<header>` stays intrinsic HTML (no shadowing!)
+    provide { std.sys.Host } {
+        let jsx_src = r#"
+pub fn header(title: String) -> View {
+  <header class="top">{title}</header>
+}
+pub fn main() -> Nil needs { Console } {
+  Console.print(ui.render_to_string(<Header title="Hi" />))
+}
+"#
+        let (out, stdout, _, _) = run_src(jsx_src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "<header class=\"top\">Hi</header>"
+    }
+
+    // 4. `.d.ts` intersection `A & B` must lower honestly to `JsUnknown` (not silently pick `A`)
+    let inter_dts = r#"
+interface A { a: string; }
+interface B { b: number; }
+declare function makePair(): A & B;
+"#
+    let bad_inter = check_program(load_single_source_with_dts("inter.ox", r#"
+pub fn bad() -> String needs { Web } {
+  make_pair()
+}
+"#, inter_dts))
+    assert bad_inter.diagnostics.len() >= 1
+    assert bad_inter.diagnostics[0].code == "E0301"
 }

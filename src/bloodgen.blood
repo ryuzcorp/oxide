@@ -699,7 +699,7 @@ priv fn BloodGen.emit_expr(mut bg: BloodGen, expr: Expr) -> str {
         },
         .Case { scrutinee, arms } => {
             let stmp = bg.fresh_tmp("s")
-            let out = "{ let ${stmp} = (${bg.emit_expr(scrutinee.view())}).clone()\n"
+            let out = "{ let ${stmp} = (${bg.emit_expr(scrutinee.view())}).clone()\nloop {\n"
             for i in 0..arms.len() {
                 let conds: Vec<str> = []
                 let binds: Vec<str> = []
@@ -714,26 +714,22 @@ priv fn BloodGen.emit_expr(mut bg: BloodGen, expr: Expr) -> str {
                     }
                     s
                 }
-                if i > 0 { out.push(" else ") }
-                if i + 1 == arms.len() && conds.len() == 0 && (arms[i].guard is .None) {
-                    out.push("{\n")
+                if conds.len() == 0 && (arms[i].guard is .None) {
                     for bi in 0..binds.len() { out.push("  ${binds[bi]}\n") }
-                    out.push("  ${bg.emit_expr(arms[i].body)}\n}")
-                } else {
-                    out.push("if ${c_str} {\n")
-                    for bi in 0..binds.len() { out.push("  ${binds[bi]}\n") }
-                    if arms[i].guard is .Some(g) {
-                        out.push("  if ${bg.emit_expr(g)} {\n    ${bg.emit_expr(arms[i].body)}\n  } else { ox_unreachable() }\n}")
-                    } else {
-                        out.push("  ${bg.emit_expr(arms[i].body)}\n}")
-                    }
-                    if i + 1 == arms.len() {
-                        out.push(" else { ox_unreachable() }")
-                    }
+                    out.push("  break ${bg.emit_expr(arms[i].body)}\n")
+                    out.push("} }")
+                    return out
                 }
+                out.push("if ${c_str} {\n")
+                for bi in 0..binds.len() { out.push("  ${binds[bi]}\n") }
+                if arms[i].guard is .Some(g) {
+                    out.push("  if ${bg.emit_expr(g)} {\n    break ${bg.emit_expr(arms[i].body)}\n  }\n")
+                } else {
+                    out.push("  break ${bg.emit_expr(arms[i].body)}\n")
+                }
+                out.push("}\n")
             }
-            out.push(" }"
-            )
+            out.push("break ox_unreachable()\n} }")
             out
         },
         .FnLit { params, body, .. } => {
@@ -780,6 +776,7 @@ priv fn BloodGen.emit_tail_expr(mut bg: BloodGen, expr: Expr, mut out: str) {
             .Case { scrutinee, arms } => {
                 let stmp = bg.fresh_tmp("s")
                 out.push("  let ${stmp} = (${bg.emit_expr(scrutinee.view())}).clone()\n")
+                let fell_through = true
                 for i in 0..arms.len() {
                     let conds: Vec<str> = []
                     let binds: Vec<str> = []
@@ -794,23 +791,26 @@ priv fn BloodGen.emit_tail_expr(mut bg: BloodGen, expr: Expr, mut out: str) {
                         }
                         s
                     }
-                    if i > 0 { out.push(" else ") }
-                    if i + 1 == arms.len() && conds.len() == 0 && (arms[i].guard is .None) {
-                        out.push("{\n")
-                        for bi in 0..binds.len() { out.push("    ${binds[bi]}\n") }
+                    if conds.len() == 0 && (arms[i].guard is .None) {
+                        for bi in 0..binds.len() { out.push("  ${binds[bi]}\n") }
                         bg.emit_tail_expr(arms[i].body, mut out)
-                        out.push("  }")
-                    } else {
-                        out.push("if ${c_str} {\n")
-                        for bi in 0..binds.len() { out.push("    ${binds[bi]}\n") }
-                        bg.emit_tail_expr(arms[i].body, mut out)
-                        out.push("  }")
-                        if i + 1 == arms.len() {
-                            out.push(" else { break ox_unreachable() }")
-                        }
+                        fell_through = false
+                        break
                     }
+                    out.push("  if ${c_str} {\n")
+                    for bi in 0..binds.len() { out.push("    ${binds[bi]}\n") }
+                    if arms[i].guard is .Some(g) {
+                        out.push("    if ${bg.emit_expr(g)} {\n")
+                        bg.emit_tail_expr(arms[i].body, mut out)
+                        out.push("    }\n")
+                    } else {
+                        bg.emit_tail_expr(arms[i].body, mut out)
+                    }
+                    out.push("  }\n")
                 }
-                out.push("\n")
+                if fell_through {
+                    out.push("  break ox_unreachable()\n")
+                }
                 return
             },
             .Call { args, .. } => {
@@ -879,7 +879,226 @@ priv fn BloodGen.emit_block(mut bg: BloodGen, blk: Block, mut out: str) {
     }
 }
 
-pub fn transpile_program_blood(checked: CheckedProgram) -> str {
+priv fn detect_tco_list_reader(bg: BloodGen, fd: FnDecl) -> Option<(u64, str)> {
+    // Detects `fn f(xs: List(T), ...) { case xs { [] -> ... [first, ..rest] -> f(rest, ...) } }`
+    // Returns `(param_index, param_name)` so `bloodgen` can walk `xs` via an O(1) offset cursor!
+    let tail = match fd.body.tail {
+        .Some(tb) => tb.view(),
+        .None => return .None,
+    }
+    if fd.body.stmts.len() != 0 { return .None }
+    if tail.kind is .Case { scrutinee, arms } {
+        let .Ident(sname) = scrutinee.view().kind else { return .None }
+        let p_idx: Option<u64> = .None
+        for i in 0..fd.params.len() {
+            if fd.params[i].name == sname { p_idx = .Some(i) }
+        }
+        let .Some(idx) = p_idx else { return .None }
+        if arms.len() != 2 { return .None }
+        let empty_ok = (arms[0].pat.kind is .List { elems, rest, .. }) && elems.len() == 0 && (rest is .None)
+        if !empty_ok { return .None }
+        if arms[1].guard is .Some(_) { return .None }
+        if arms[1].pat.kind is .List { elems, rest, .. } {
+            if elems.len() != 1 { return .None }
+            let .Some(rname) = rest else { return .None }
+            if rname == "_" { return .None }
+            // Confirm recursive tail call passes `rname` straight into param `idx`
+            if arms[1].body.kind is .Call { args, .. } {
+                if bg.checked.call_resolutions.get_cloned(arms[1].body.id) is .Some(.UserFn { mod_idx, fn_name }) {
+                    if mod_idx == bg.mod_idx && fn_name == fd.name && idx < args.len() {
+                        if (args[idx].kind is .Ident(an)) && an == rname {
+                            return .Some((idx, sname.clone()))
+                        }
+                    }
+                }
+            }
+            if arms[1].body.kind is .Block(blk) {
+                if blk.tail is .Some(bt) {
+                    if bt.view().kind is .Call { args, .. } {
+                        if bg.checked.call_resolutions.get_cloned(bt.view().id) is .Some(.UserFn { mod_idx, fn_name }) {
+                            if mod_idx == bg.mod_idx && fn_name == fd.name && idx < args.len() {
+                                if (args[idx].kind is .Ident(an)) && an == rname {
+                                    return .Some((idx, sname.clone()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn detect_tco_list_builder(bg: BloodGen, fd: FnDecl) -> Option<(u64, str)> {
+    // Detects `fn f(..., acc: List(T)) { case n { base -> acc  k -> f(..., [expr, ..acc]) } }`
+    // Returns `(acc_param_idx, acc_param_name)` so `bloodgen` appends in O(1) and reverses once!
+    let tail = match fd.body.tail {
+        .Some(tb) => tb.view(),
+        .None => return .None,
+    }
+    if fd.body.stmts.len() != 0 { return .None }
+    if tail.kind is .Case { arms, .. } {
+        if arms.len() != 2 { return .None }
+        if arms[0].guard is .Some(_) { return .None }
+        if arms[1].guard is .Some(_) { return .None }
+        let .Ident(ret_id) = arms[0].body.kind else { return .None }
+        let acc_idx: Option<u64> = .None
+        for i in 0..fd.params.len() {
+            if fd.params[i].name == ret_id {
+                if fd.params[i].ty is .Some(te) {
+                    if te.kind is .Named { name, .. } {
+                        if name == "List" { acc_idx = .Some(i) }
+                    }
+                }
+            }
+        }
+        let .Some(idx) = acc_idx else { return .None }
+        if arms[1].body.kind is .Call { args, .. } {
+            if bg.checked.call_resolutions.get_cloned(arms[1].body.id) is .Some(.UserFn { mod_idx, fn_name }) {
+                if mod_idx == bg.mod_idx && fn_name == fd.name && idx < args.len() {
+                    if args[idx].kind is .List { elems, spread } {
+                        if elems.len() == 1 {
+                            if spread is .Some(sb) {
+                                if (sb.view().kind is .Ident(sn)) && sn == ret_id {
+                                    return .Some((idx, ret_id.clone()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn BloodGen.emit_tco_list_reader(mut bg: BloodGen, fd: FnDecl, list_idx: u64, list_name: str, mut out: str) {
+    let tail = match fd.body.tail {
+        .Some(tb) => tb.view(),
+        .None => return,
+    }
+    if tail.kind is .Case { arms, .. } {
+        let base_body = arms[0].body
+        let rec_body = arms[1].body
+        let elem_pat = match arms[1].pat.kind {
+            .List { elems, .. } => elems[0],
+            _ => return,
+        }
+        let rest_name = match arms[1].pat.kind {
+            .List { rest: .Some(rn), .. } => rn,
+            _ => return,
+        }
+        out.push("  loop (__ox_off: u64 = 0")
+        for pi in 0..fd.params.len() {
+            if pi == list_idx { continue }
+            let pn = blood_ident_sanitize(fd.params[pi].name)
+            let pt = match fd.params[pi].ty {
+                .Some(te) => bg.lower_type_expr(te),
+                .None => "i64",
+            }
+            out.push(", ${pn}: ${pt} = __in_${pn}.clone()")
+        }
+        out.push(") {\n")
+        let l_in = "__in_${blood_ident_sanitize(list_name)}"
+        out.push("    if __ox_off >= ${l_in}.len() {\n")
+        out.push("      break (${bg.emit_expr(base_body)}).clone()\n")
+        out.push("    }\n")
+        match elem_pat.kind {
+            .Var(en) => out.push("    let ${blood_ident_sanitize(en.clone())} = ${l_in}[__ox_off].clone()\n"),
+            .Wildcard => {},
+            _ => {},
+        }
+        let _ = rest_name
+        let call_args: Vec<Expr> = []
+        match rec_body.kind {
+            .Block(blk) => {
+                for si in 0..blk.stmts.len() {
+                    bg.emit_stmt(blk.stmts[si], mut out)
+                }
+                if blk.tail is .Some(bt) {
+                    if bt.view().kind is .Call { args, .. } {
+                        for ai in 0..args.len() { call_args.push(args[ai].clone()) }
+                    }
+                }
+            },
+            .Call { args, .. } => {
+                for ai in 0..args.len() { call_args.push(args[ai].clone()) }
+            },
+            _ => {},
+        }
+        out.push("    continue(__ox_off + 1")
+        for ai in 0..call_args.len() {
+            if ai == list_idx { continue }
+            out.push(", ${bg.emit_expr(call_args[ai])}")
+        }
+        out.push(")\n  }\n")
+    }
+}
+
+priv fn BloodGen.emit_tco_list_builder(mut bg: BloodGen, fd: FnDecl, acc_idx: u64, acc_name: str, mut out: str) {
+    let tail = match fd.body.tail {
+        .Some(tb) => tb.view(),
+        .None => return,
+    }
+    if tail.kind is .Case { scrutinee, arms } {
+        let base_conds: Vec<str> = []
+        let base_binds: Vec<str> = []
+        let stmp = bg.fresh_tmp("s")
+        bg.emit_pat_cond(arms[0].pat, stmp, mut base_conds, mut base_binds)
+        let bc_str = if base_conds.len() == 0 { "true" } else { base_conds[0].clone() }
+        for ci in 1..base_conds.len() { bc_str.push(" && ${base_conds[ci]}") }
+
+        let rec_conds: Vec<str> = []
+        let rec_binds: Vec<str> = []
+        bg.emit_pat_cond(arms[1].pat, stmp, mut rec_conds, mut rec_binds)
+        let push_expr = ""
+        let next_args: Vec<Expr> = []
+        if arms[1].body.kind is .Call { args, .. } {
+            for ai in 0..args.len() {
+                if ai == acc_idx {
+                    if args[ai].kind is .List { elems, .. } {
+                        push_expr = bg.emit_expr(elems[0])
+                    }
+                } else {
+                    next_args.push(args[ai].clone())
+                }
+            }
+        }
+
+        let acc_b = blood_ident_sanitize(acc_name)
+        out.push("  let ${acc_b} = __in_${acc_b}.clone()\n")
+        out.push("  loop (")
+        let first_p = true
+        for pi in 0..fd.params.len() {
+            if pi == acc_idx { continue }
+            if !first_p { out.push(", ") }
+            first_p = false
+            let pn = blood_ident_sanitize(fd.params[pi].name)
+            let pt = match fd.params[pi].ty {
+                .Some(te) => bg.lower_type_expr(te),
+                .None => "i64",
+            }
+            out.push("${pn}: ${pt} = __in_${pn}.clone()")
+        }
+        out.push(") {\n")
+        out.push("    let ${stmp} = (${bg.emit_expr(scrutinee.view())}).clone()\n")
+        out.push("    if ${bc_str} {\n")
+        for bi in 0..base_binds.len() { out.push("      ${base_binds[bi]}\n") }
+        out.push("      break ox_list_reverse(${acc_b})\n")
+        out.push("    }\n")
+        for bi in 0..rec_binds.len() { out.push("    ${rec_binds[bi]}\n") }
+        out.push("    ${acc_b}.push(${push_expr})\n")
+        out.push("    continue(")
+        for ai in 0..next_args.len() {
+            if ai > 0 { out.push(", ") }
+            out.push(bg.emit_expr(next_args[ai]))
+        }
+        out.push(")\n  }\n")
+    }
+}
+
+pub fn transpile_program_blood(move checked: CheckedProgram) -> str {
     let out = ""
     out.push(OX_BLOOD_PRELUDE)
     out.push("\n")
@@ -888,33 +1107,24 @@ pub fn transpile_program_blood(checked: CheckedProgram) -> str {
     let has_main = false
     let main_has_fails = false
 
+    // Single BloodGen instance reused across all modules, functions, and tests (zero per-fn map clones!)
+    let mods_copy = checked.modules.clone()
+    let bg = BloodGen {
+        checked: move checked,
+        mod_idx: 0,
+        root_idx,
+        blood_imports: Map.new<str, str>(),
+        temp_counter: 0,
+        tco_fn: .None,
+        tco_params: [],
+    }
+
     // 1. Emit custom sum types & refined type checks across all loaded modules
-    for m_i in 0..checked.modules.len() {
-        let lm = checked.modules[m_i]
-        let bg = BloodGen {
-            checked: CheckedProgram {
-                sm: SourceMap { files: checked.sm.files.clone(), contents: checked.sm.contents.clone() },
-                modules: [],
-                root_idx,
-                type_defs: Map.new<str, TypeDef>(),
-                refinements: checked.refinements.clone(),
-                effect_defs: Map.new<str, EffectDef>(),
-                call_resolutions: checked.call_resolutions.clone(),
-                ident_resolutions: checked.ident_resolutions.clone(),
-                jsx_resolutions: checked.jsx_resolutions.clone(),
-                field_resolutions: checked.field_resolutions.clone(),
-                pipe_prepend_first_arg: checked.pipe_prepend_first_arg.clone(),
-                propagate_is_result: checked.propagate_is_result.clone(),
-                int_div_exprs: checked.int_div_exprs.clone(),
-                diagnostics: [],
-            },
-            mod_idx: m_i.to_u32(),
-            root_idx,
-            blood_imports: Map.new<str, str>(),
-            temp_counter: 0,
-            tco_fn: .None,
-            tco_params: [],
-        }
+    for m_i in 0..mods_copy.len() {
+        let lm = mods_copy[m_i]
+        bg.mod_idx = m_i.to_u32()
+        bg.blood_imports = Map.new<str, str>()
+        bg.tco_fn = .None
 
         for ii in 0..lm.module.items.len() {
             if lm.module.items[ii] is .Type(td) {
@@ -963,9 +1173,9 @@ pub fn transpile_program_blood(checked: CheckedProgram) -> str {
     }
 
     // 2. Emit functions & tests across all loaded modules
-    for m_i in 0..checked.modules.len() {
+    for m_i in 0..mods_copy.len() {
         let mod_idx = m_i.to_u32()
-        let lm = checked.modules[m_i]
+        let lm = mods_copy[m_i]
         let b_imps = Map.new<str, str>()
         for ri_i in 0..lm.resolved_imports.len() {
             let ri = lm.resolved_imports[ri_i]
@@ -975,6 +1185,8 @@ pub fn transpile_program_blood(checked: CheckedProgram) -> str {
                 }
             }
         }
+        bg.mod_idx = mod_idx
+        bg.blood_imports = move b_imps
 
         for ii in 0..lm.module.items.len() {
             match lm.module.items[ii] {
@@ -985,30 +1197,8 @@ pub fn transpile_program_blood(checked: CheckedProgram) -> str {
                             if items.len() > 0 { main_has_fails = true }
                         }
                     }
-                    let bg = BloodGen {
-                        checked: CheckedProgram {
-                            sm: SourceMap { files: checked.sm.files.clone(), contents: checked.sm.contents.clone() },
-                            modules: [],
-                            root_idx,
-                            type_defs: Map.new<str, TypeDef>(),
-                            refinements: checked.refinements.clone(),
-                            effect_defs: Map.new<str, EffectDef>(),
-                            call_resolutions: checked.call_resolutions.clone(),
-                            ident_resolutions: checked.ident_resolutions.clone(),
-                            jsx_resolutions: checked.jsx_resolutions.clone(),
-                            field_resolutions: checked.field_resolutions.clone(),
-                            pipe_prepend_first_arg: checked.pipe_prepend_first_arg.clone(),
-                            propagate_is_result: checked.propagate_is_result.clone(),
-                            int_div_exprs: checked.int_div_exprs.clone(),
-                            diagnostics: [],
-                        },
-                        mod_idx,
-                        root_idx,
-                        blood_imports: b_imps.clone(),
-                        temp_counter: 0,
-                        tco_fn: .None,
-                        tco_params: [],
-                    }
+                    bg.tco_fn = .None
+                    bg.tco_params = []
 
                     let is_tco = if fd.body.tail is .Some(tb) {
                         bg.has_self_tail_call(fd.name, tb.view())
@@ -1047,19 +1237,27 @@ pub fn transpile_program_blood(checked: CheckedProgram) -> str {
 
                     if is_tco {
                         bg.tco_fn = .Some(fd.name.clone())
-                        out.push("  loop (")
-                        for pi in 0..fd.params.len() {
-                            if pi > 0 { out.push(", ") }
-                            let pn = blood_ident_sanitize(fd.params[pi].name)
-                            let pt = match fd.params[pi].ty {
-                                .Some(te) => bg.lower_type_expr(te),
-                                .None => "i64",
+                        if detect_tco_list_reader(bg, fd) is .Some((lidx, lname)) {
+                            bg.emit_tco_list_reader(fd, lidx, lname, mut out)
+                            out.push("}\n\n")
+                        } else if detect_tco_list_builder(bg, fd) is .Some((aidx, aname)) {
+                            bg.emit_tco_list_builder(fd, aidx, aname, mut out)
+                            out.push("}\n\n")
+                        } else {
+                            out.push("  loop (")
+                            for pi in 0..fd.params.len() {
+                                if pi > 0 { out.push(", ") }
+                                let pn = blood_ident_sanitize(fd.params[pi].name)
+                                let pt = match fd.params[pi].ty {
+                                    .Some(te) => bg.lower_type_expr(te),
+                                    .None => "i64",
+                                }
+                                out.push("${pn}: ${pt} = __in_${pn}.clone()")
                             }
-                            out.push("${pn}: ${pt} = __in_${pn}.clone()")
+                            out.push(") {\n")
+                            bg.emit_block(fd.body, mut out)
+                            out.push("  }\n}\n\n")
                         }
-                        out.push(") {\n")
-                        bg.emit_block(fd.body, mut out)
-                        out.push("  }\n}\n\n")
                     } else {
                         bg.emit_block(fd.body, mut out)
                         out.push("}\n\n")
@@ -1067,30 +1265,8 @@ pub fn transpile_program_blood(checked: CheckedProgram) -> str {
                 },
                 .Test(td) => {
                     if mod_idx == root_idx {
-                        let bg = BloodGen {
-                            checked: CheckedProgram {
-                                sm: SourceMap { files: checked.sm.files.clone(), contents: checked.sm.contents.clone() },
-                                modules: [],
-                                root_idx,
-                                type_defs: Map.new<str, TypeDef>(),
-                                refinements: checked.refinements.clone(),
-                                effect_defs: Map.new<str, EffectDef>(),
-                                call_resolutions: checked.call_resolutions.clone(),
-                                ident_resolutions: checked.ident_resolutions.clone(),
-                                jsx_resolutions: checked.jsx_resolutions.clone(),
-                                field_resolutions: checked.field_resolutions.clone(),
-                                pipe_prepend_first_arg: checked.pipe_prepend_first_arg.clone(),
-                                propagate_is_result: checked.propagate_is_result.clone(),
-                                int_div_exprs: checked.int_div_exprs.clone(),
-                                diagnostics: [],
-                            },
-                            mod_idx,
-                            root_idx,
-                            blood_imports: b_imps.clone(),
-                            temp_counter: 0,
-                            tco_fn: .None,
-                            tco_params: [],
-                        }
+                        bg.tco_fn = .None
+                        bg.tco_params = []
                         out.push("test ${blood_str_lit(td.name)} {\n")
                         bg.emit_block(td.body, mut out)
                         out.push("}\n\n")

@@ -34,6 +34,10 @@ priv struct FnContext {
     allow_any_fails: bool,
     try_depth: u32,
     try_caught_fails: Vec<Ty>,
+    infer_needs: bool,
+    infer_fails: bool,
+    inferred_needs: Vec<str>,
+    inferred_fails: Vec<Ty>,
 }
 
 priv struct CheckResult {
@@ -1579,7 +1583,7 @@ priv fn Checker.expect_assignable(mut ck: Checker, actual: Ty, expected: Ty, spa
     ck.err("E0301", span, "Type mismatch ${ctx_msg}: expected '${e_str}', found '${a_str}'", hint)
 }
 
-priv fn Checker.check_need_satisfied(mut ck: Checker, fn_ctx: FnContext, eff: str, span: Span) {
+priv fn Checker.check_need_satisfied(mut ck: Checker, mut fn_ctx: FnContext, eff: str, span: Span) {
     let web_umbrella_ok = is_web_sub_effect(eff)
     for i in 0..fn_ctx.provided_needs.len() {
         if fn_ctx.provided_needs[i] == eff || (web_umbrella_ok && fn_ctx.provided_needs[i] == "Web") {
@@ -1590,6 +1594,10 @@ priv fn Checker.check_need_satisfied(mut ck: Checker, fn_ctx: FnContext, eff: st
         if fn_ctx.ambient_needs[i] == eff || (web_umbrella_ok && fn_ctx.ambient_needs[i] == "Web") {
             return
         }
+    }
+    if fn_ctx.infer_needs {
+        push_unique_str(mut fn_ctx.inferred_needs, eff)
+        return
     }
     if fn_ctx.is_test {
         ck.err(
@@ -1615,6 +1623,10 @@ priv fn Checker.check_fail_allowed(mut ck: Checker, mut fn_ctx: FnContext, err_t
     }
     if fn_ctx.try_depth > 0 {
         push_unique_ty(ck.inf, mut fn_ctx.try_caught_fails, move re)
+        return
+    }
+    if fn_ctx.infer_fails {
+        push_unique_ty(ck.inf, mut fn_ctx.inferred_fails, move re)
         return
     }
     if fn_ctx.allow_any_fails {
@@ -2206,7 +2218,7 @@ priv fn Checker.check_call_args_and_effects(
 
     let rneeds = ck.inf.resolve_needs(needs_row)
     for i in 0..rneeds.effects.len() {
-        ck.check_need_satisfied(fn_ctx, rneeds.effects[i], call_span)
+        ck.check_need_satisfied(mut fn_ctx, rneeds.effects[i], call_span)
     }
 
     let rfails = ck.inf.resolve_fails(fails_row)
@@ -2648,7 +2660,7 @@ priv fn Checker.check_call_with_args(
             }
             // Ambient global functions from `.d.ts` (e.g. `btoa`, `atob`, `structured_clone` -> `structuredClone`)
             if ck.dts.global_fns.get_cloned(fname) is .Some(gfns) {
-                ck.check_need_satisfied(fn_ctx, "Web", call_span)
+                ck.check_need_satisfied(mut fn_ctx, "Web", call_span)
                 let (chosen, rty, wn, wl) = ck.check_dts_call(mod_idx, fname, gfns, args, call_span, mut locals, mut fn_ctx)
                 ck.call_resolutions.insert(
                     call_expr_id,
@@ -2826,7 +2838,7 @@ priv fn Checker.check_expr(
             // Ambient global variable from `.d.ts` (`location`, `document`, `crypto`, `performance`, `navigator`, `history`, `window`)
             if ck.dts.global_vars.get_cloned(name) is .Some(gprop) {
                 let req_eff = ambient_var_required_effect(name)
-                ck.check_need_satisfied(fn_ctx, req_eff, expr.span)
+                ck.check_need_satisfied(mut fn_ctx, req_eff, expr.span)
                 let (gty, _, _) = lower_dts_type(mut ck.inf, ck.dts, gprop.ty, 0)
                 ck.ident_resolutions.insert(expr.id, .DtsGlobalVar { js_name: gprop.js_name })
                 return CheckResult { ty: gty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
@@ -2955,26 +2967,42 @@ priv fn Checker.check_expr(
 
             let nr = ck.lower_needs_set(mod_idx, effects.needs_set, [])
             let fr = ck.lower_fails_set(mod_idx, effects.fails_set, [], [])
-            // Closures also inherit ambient needs/fails from outer context if omitted, or use declared ones;
-            // track effects actually declared on closure.
+            let has_explicit_needs = !(effects.needs_set is .Empty)
+            let has_explicit_fails = !(effects.fails_set is .Empty)
             let closure_needs: Vec<str> = []
             for i in 0..nr.effects.len() {
                 push_unique_str(mut closure_needs, nr.effects[i])
             }
-            // If closure didn't declare explicit needs/fails, check against empty unless outer fn provides them
+            // If the closure omits `needs`/`fails`, infer them from its body and attach them to its Fn type
+            // so callers (`list.map`, `retry.run`, `resource.use`, etc.) enforce them soundly!
             let closure_ctx = FnContext {
                 label: "<closure>",
                 is_test: fn_ctx.is_test,
                 ambient_needs: closure_needs.clone(),
                 provided_needs: fn_ctx.provided_needs.clone(),
                 ambient_fails: fr.errors.clone(),
-                allow_any_fails: fn_ctx.allow_any_fails,
+                allow_any_fails: if has_explicit_fails { fn_ctx.allow_any_fails } else { false },
                 try_depth: 0,
                 try_caught_fails: [],
+                infer_needs: !has_explicit_needs,
+                infer_fails: !has_explicit_fails,
+                inferred_needs: [],
+                inferred_fails: [],
             }
 
             let body_ty = ck.check_block(mod_idx, body, declared_ret.clone(), mut locals, mut closure_ctx)
             locals.truncate(saved_len)
+
+            let final_needs = if has_explicit_needs {
+                nr
+            } else {
+                NeedsRow { effects: closure_ctx.inferred_needs, row_var: .None }
+            }
+            let final_fails = if has_explicit_fails {
+                fr
+            } else {
+                FailsRow { errors: closure_ctx.inferred_fails, row_var: .None }
+            }
 
             let final_ret = match declared_ret {
                 .Some(dr) => {
@@ -2992,8 +3020,8 @@ priv fn Checker.check_expr(
                 ty: .Fn {
                     params: p_tys,
                     ret: Box.new(move final_ret),
-                    needs_row: nr,
-                    fails_row: fr,
+                    needs_row: final_needs,
+                    fails_row: final_fails,
                 },
                 direct_fails: FailsRow.empty(),
                 was_polymorphic_call: false,
@@ -3090,8 +3118,21 @@ priv fn Checker.check_expr(
 
                     let err_ty: Ty = if caught.len() == 0 {
                         ck.inf.fresh_ty_var()
-                    } else {
+                    } else if caught.len() == 1 {
                         caught[0].clone()
+                    } else {
+                        let names = ""
+                        for ci in 0..caught.len() {
+                            if ci > 0 { names.push(", ") }
+                            names.push(format_ty(ck.inf, caught[ci]))
+                        }
+                        ck.err(
+                            "E0406",
+                            expr.span,
+                            "Single 'try' block catches multiple distinct failure types (${names})",
+                            "Wrap each fallible call in its own 'try' block so each 'Result' has a single unambiguous error type",
+                        )
+                        .Error
                     }
                     CheckResult { ty: ty_result(r.ty, move err_ty), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
                 },
@@ -3665,16 +3706,29 @@ priv fn Checker.resolve_jsx_component(
     }
 
     if tag_is_upper {
+        // PascalCase JSX tags cleanly disambiguate components from lowercase intrinsic HTML tags
+        // (e.g. `<Header />` calls `fn header(...)`, while `<header>` is ALWAYS the HTML `<header>` element!).
         let snake = to_snake_case_hint(tag)
-        ck.err(
-            "E0101",
-            tag_span,
-            "JSX component tag '<${tag}>' uses PascalCase, but Oxide functions use snake_case",
-            "Write '<${snake} ... />' to call 'fn ${snake}(...)'",
-        )
+        if lookup_local(locals, snake) is .Some(lty) {
+            return .Some((.ValueCall, .None, .Some(lty)))
+        }
         if ck.mod_scopes[m].own_fns.get_cloned(snake) is .Some(scheme) {
             return .Some((.UserFn { mod_idx, fn_name: snake }, .Some(scheme), .None))
         }
+        if ck.mod_scopes[m].own_fns.get_cloned(tag) is .Some(scheme) {
+            return .Some((.UserFn { mod_idx, fn_name: tag.clone() }, .Some(scheme), .None))
+        }
+        ck.err(
+            "E0203",
+            tag_span,
+            "Unknown JSX component '<${tag}>'",
+            "Define 'fn ${snake}(...)' or import the module providing '${snake}'",
+        )
+        return .None
+    }
+
+    // Standard lowercase HTML5 tags can NEVER be shadowed by user functions in scope.
+    if is_reserved_html_tag(tag) {
         return .None
     }
 
@@ -3685,6 +3739,20 @@ priv fn Checker.resolve_jsx_component(
         return .Some((.UserFn { mod_idx, fn_name: tag.clone() }, .Some(scheme), .None))
     }
     .None
+}
+
+priv fn is_reserved_html_tag(tag: str) -> bool {
+    tag == "header" || tag == "footer" || tag == "nav" || tag == "main" || tag == "section"
+        || tag == "article" || tag == "aside" || tag == "div" || tag == "span" || tag == "p"
+        || tag == "a" || tag == "ul" || tag == "ol" || tag == "li" || tag == "table"
+        || tag == "thead" || tag == "tbody" || tag == "tfoot" || tag == "tr" || tag == "td" || tag == "th"
+        || tag == "form" || tag == "input" || tag == "button" || tag == "label" || tag == "select"
+        || tag == "option" || tag == "textarea" || tag == "h1" || tag == "h2" || tag == "h3"
+        || tag == "h4" || tag == "h5" || tag == "h6" || tag == "img" || tag == "svg" || tag == "path"
+        || tag == "canvas" || tag == "video" || tag == "audio" || tag == "br" || tag == "hr"
+        || tag == "code" || tag == "pre" || tag == "blockquote" || tag == "strong" || tag == "em"
+        || tag == "small" || tag == "meta" || tag == "link" || tag == "script" || tag == "style"
+        || tag == "dialog" || tag == "details" || tag == "summary" || tag == "figure" || tag == "figcaption"
 }
 
 priv fn Checker.check_jsx_element(
@@ -3806,7 +3874,7 @@ priv fn Checker.check_jsx_element(
 
             let rneeds = ck.inf.resolve_needs(needs_row)
             for i in 0..rneeds.effects.len() {
-                ck.check_need_satisfied(fn_ctx, rneeds.effects[i], full_span)
+                ck.check_need_satisfied(mut fn_ctx, rneeds.effects[i], full_span)
             }
 
             ck.jsx_resolutions.insert(expr_id, .ComponentCall { target: rcall, arg_sources })
@@ -3851,7 +3919,7 @@ priv fn Checker.check_jsx_element(
                 }
                 let rneeds = ck.inf.resolve_needs(needs_row)
                 for i in 0..rneeds.effects.len() {
-                    ck.check_need_satisfied(fn_ctx, rneeds.effects[i], full_span)
+                    ck.check_need_satisfied(mut fn_ctx, rneeds.effects[i], full_span)
                 }
                 let rfails = ck.inf.resolve_fails(fails_row)
                 let rret = ck.inf.resolve_ty(ret.get())
@@ -4161,6 +4229,10 @@ pub fn check_program(move loaded: LoadedProgram) -> CheckedProgram {
                         allow_any_fails: false,
                         try_depth: 0,
                         try_caught_fails: [],
+                        infer_needs: false,
+                        infer_fails: false,
+                        inferred_needs: [],
+                        inferred_fails: [],
                     }
                     let pres = ck.check_expr(mod_idx, rdef.pred, .Some(.Bool), false, false, mut r_locals, mut r_ctx)
                     ck.enforce_handled_fails(pres.direct_fails, rdef.pred.span, mut r_ctx)
@@ -4189,6 +4261,10 @@ pub fn check_program(move loaded: LoadedProgram) -> CheckedProgram {
                             allow_any_fails: false,
                             try_depth: 0,
                             try_caught_fails: [],
+                            infer_needs: false,
+                            infer_fails: false,
+                            inferred_needs: [],
+                            inferred_fails: [],
                         }
                         let body_ty = ck.check_block(mod_idx, fd.body, .Some(scheme.ret.clone()), mut locals, mut fn_ctx)
                         let tail_opt: Option<Expr> = match fd.body.tail {
@@ -4213,6 +4289,10 @@ pub fn check_program(move loaded: LoadedProgram) -> CheckedProgram {
                         allow_any_fails: true,
                         try_depth: 0,
                         try_caught_fails: [],
+                        infer_needs: false,
+                        infer_fails: false,
+                        inferred_needs: [],
+                        inferred_fails: [],
                     }
                     let _ = ck.check_block(mod_idx, td.body, .None, mut locals, mut fn_ctx)
                 },

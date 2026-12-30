@@ -95,10 +95,11 @@ pub fn lower_dts_type(
             (fty, false, false)
         },
         .Union(branches) => {
-            if branches.len() > 0 {
+            if branches.len() == 1 {
                 return lower_dts_type(mut inf, dts, branches[0], depth + 1)
             }
-            (inf.fresh_ty_var(), false, false)
+            // Do not silently lie by picking `branches[0]` for multi-branch TS unions (`string | number`).
+            (.Named { type_key: "dts::JsUnknown", display_name: "JsUnknown", args: [] }, false, false)
         },
         .Named { name, .. } => {
             if dts.type_aliases.get_cloned(name) is .Some(aliased) {

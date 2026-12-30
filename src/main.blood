@@ -370,7 +370,7 @@ priv fn cmd_build_blood(paths: [str], out_opt: Option<str>, to_stdout: bool, com
         std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
         return 1
     }
-    let blood_src = transpile_program_blood(checked)
+    let blood_src = transpile_program_blood(move checked)
     if to_stdout && !compile_native {
         print_out(blood_src)
         return 0
