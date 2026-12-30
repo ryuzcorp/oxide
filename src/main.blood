@@ -12,7 +12,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     )
     print_out("Usage:\n")
     print_out("  oxide run <file.ox> [args...]                  Compile to bytecode and execute main()\n")
-    print_out("  oxide build <path> [-o <out>] [--target <t>]   Transpile/build: js|browser|web|esm|blood|native\n")
+    print_out("  oxide build <path> [-o <out>] [--target <t>]   Build target: js (default) | blood | native\n")
     print_out("  oxide js <path> [-o <out>] [--stdout] [--lib]  Transpile .ox to browser/Node ES module .js\n")
     print_out("  oxide check [--json] <path>                    Type, effect, exhaustiveness, and refinement check\n")
     print_out("  oxide fmt [--check] <path>                     Format .ox files into canonical style\n")
@@ -476,26 +476,12 @@ priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                 return 1
             }
             let tgt = args[i + 1]
-            if tgt != "js" && tgt != "javascript" && tgt != "browser" && tgt != "web" && tgt != "esm" && tgt != "blood" && tgt != "native" {
-                std.sys.Stdio.eprintln("oxide build: unsupported target '${tgt}' (supported: 'js', 'browser', 'web', 'esm', 'blood', 'native')")
+            if tgt != "js" && tgt != "blood" && tgt != "native" {
+                std.sys.Stdio.eprintln("oxide build: unsupported target '${tgt}' (supported: 'js', 'blood', 'native')")
                 return 1
             }
             target_mode = tgt.clone()
             i = i + 2
-            continue
-        }
-        if a == "--blood" {
-            target_mode = "blood"
-            i = i + 1
-            continue
-        }
-        if a == "--native" {
-            target_mode = "native"
-            i = i + 1
-            continue
-        }
-        if a == "--js" || a == "--esm" || a == "--browser" || a == "--web" {
-            i = i + 1
             continue
         }
         if a == "--lib" || a == "--no-autorun" {

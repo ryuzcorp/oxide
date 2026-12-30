@@ -34,7 +34,7 @@ blood build oxide.main -o bin/oxide --opt 2
 
 ./bin/oxide run examples/hello.ox
 ./bin/oxide test examples
-./bin/oxide build examples/frontend.ox --target browser -o dist/frontend.js
+./bin/oxide build examples/frontend.ox --target js -o dist/frontend.js
 ./bin/oxide build examples/native_blood.ox --target native -o dist/native_blood
 ./bin/oxide build examples/native_blood.ox --target blood -o dist/native_blood.blood
 ```
@@ -224,7 +224,7 @@ pub fn main() -> Nil needs { Console } {
 Transpile and run:
 
 ```sh
-./bin/oxide build app.ox --target web -o app.js
+./bin/oxide build app.ox --target js -o app.js
 node app.js
 # 1.2.3|HELLO OXIDE|yo world|TAG-OK|15|js!|42
 ```
@@ -255,7 +255,7 @@ node app.js
 | Target | Command | Good for |
 | --- | --- | --- |
 | Blood Bytecode VM | `oxide run <file.ox>` | Instant scripting, CLIs, deterministic `oxide test`, SSR checks |
-| ES Module JavaScript | `oxide build <path> --target js\|browser\|web\|esm` | Browsers (`<script type="module">`), Node.js, npm/`.d.ts` interop |
+| ES Module JavaScript | `oxide build <path> --target js` | Browsers (`<script type="module">`), Node.js, npm/`.d.ts` interop |
 | Native Blood / Binary | `oxide build <path> --target blood\|native` | Standalone native executables, 100k `loop` TCO, direct `import "blood:..."` calls |
 
 ### Tools
@@ -265,7 +265,7 @@ The `oxide` CLI handles everything in one binary:
 | Command | What it does |
 | --- | --- |
 | `oxide run <file.ox> [args...]` | Compile to bytecode and execute `main()` |
-| `oxide build <path> [-o <out>] [--target js\|browser\|web\|esm] [--lib] [--stdout]` | Transpile `.ox` to ES module `.js` (alias: `oxide js`) |
+| `oxide build <path> [-o <out>] [--target js\|blood\|native] [--lib] [--stdout]` | Transpile/build `.ox` to ES module `.js` (default), `.blood`, or a native binary (alias: `oxide js`) |
 | `oxide check [--json] <path>` | Type, effect, exhaustiveness, refinement, and `.d.ts` checks |
 | `oxide fmt [--check] <path>` | Format `.ox` files into the single canonical 2-space style |
 | `oxide test <path>` | Run top-level `test "..." { ... }` blocks |

@@ -1,6 +1,6 @@
 # Oxide (`v0.1`) — Compact Reference for Coding Agents
 
-> Explicit, unambiguous scripting language (`.ox`) built in Blood. Three targets: Blood bytecode VM (`oxide run`), ES module JavaScript (`oxide build --target js|browser|web|esm`), and native Blood source/executables (`oxide build --target blood|native` with `import "blood:std.path" as path`). Full book: `DOCS.md`.
+> Explicit, unambiguous scripting language (`.ox`) built in Blood. Three targets: Blood bytecode VM (`oxide run`), ES module JavaScript (`oxide build --target js`), and native Blood source/executables (`oxide build --target blood|native` with `import "blood:std.path" as path`). Full book: `DOCS.md`.
 
 ## Hard Rules
 - **No** `if`/`else` statements, `for`, `while`, `mut`, `move`, `return`, `null`, `undefined`, or semicolons.
@@ -11,7 +11,7 @@
 - **Types:** explicit param & return types on top-level `fn`. No implicit coercions (`1 + 1.0` fails; use `int.to_float`/`float.round`). Raw `s[i]` forbidden (`string.slice`/`string.to_graphemes`/`string.bytes`).
 - **Effects & failures:** declare `needs { Eff }` and `fails { Err }`. Propagate with `?`, catch with `try` (returns `.Ok(v)` / `.Err(e)`), raise with `fail .Err(...)`. Override in tests/apps with `provide { Eff: Handler } { ... }`.
 - **Refinements:** `pub type Port = Int where self >= 1 && self <= 65535`. Validate runtime values with `Port.check(n) -> Option(Port)`.
-- **CLI loop:** `oxide check --json <path>` returns `[{"code","severity","message","file","line","col","span","hint"}]`. `oxide fmt <path>`, `oxide test <path>`, `oxide run <file.ox>`, `oxide build <path> --target js|browser|web|esm -o <out>`.
+- **CLI loop:** `oxide check --json <path>` returns `[{"code","severity","message","file","line","col","span","hint"}]`. `oxide fmt <path>`, `oxide test <path>`, `oxide run <file.ox>`, `oxide build <path> --target js|blood|native -o <out>`.
 
 ## Renderer-less UI (Ilha `PaintOps` + Elm model)
 - JSX compiles to generic `View` (`VNode`/`Html` aliases) — any lowercase tag, `key`, `<>...</>`, `{..children}`, `on_click={fn() { ... }}`.

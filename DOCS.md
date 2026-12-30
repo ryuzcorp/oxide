@@ -37,7 +37,7 @@ Oxide is an explicit, unambiguous scripting language designed for both human rea
 3. **One concept of absence.** There is no `null` and no `undefined`. Absence is represented solely by `Option(a)` (`.Some(a)` / `.None`). `Nil` is strictly the unit type. Nullable TypeScript `.d.ts` values (`T | null | undefined`) automatically map to `Option(T)`.
 4. **Local reasoning.** Immutable value semantics everywhere (no `mut` or `move` keywords). No implicit type coercions (`1 + 1.0` is a compile error). No circular imports.
 5. **Diagnostics as an API.** Every token and AST node carries source spans `(file, line, col, start, end)`. `oxide check --json` emits structured, machine-readable diagnostics with concrete `hint` strings.
-6. **One syntax, two runtimes.** Run scripts directly on the Blood bytecode VM (`oxide run`), or transpile to pure ES module JavaScript (`oxide build --target js|browser|web|esm`) with full JSX, Web API, and npm/JS interop.
+6. **One syntax, three targets.** Run scripts directly on the Blood bytecode VM (`oxide run`), or build to ES module JavaScript (`--target js`), Blood source (`--target blood`), or native executables (`--target native`).
 
 ---
 
@@ -594,12 +594,12 @@ Oxide compiles `.ox` programs to clean, standalone **ES modules** (`import` / `e
 
 ```sh
 ./bin/oxide build app.ox --target js -o dist/app.js
-./bin/oxide build app.ox --target browser -o dist/app.js
+./bin/oxide build app.ox --target js -o dist/app.js
 ./bin/oxide build lib.ox --lib -o dist/lib.js
 ./bin/oxide js app.ox --stdout
 ```
 
-Accepted `--target` values: `js`, `javascript`, `browser`, `web`, `esm` (or flags `--js`, `--esm`, `--browser`, `--web`).
+Accepted `--target` values: `js` (default, ES modules for browser & Node.js), `blood` (`.blood` source), or `native` (standalone executable via Blood).
 
 ### Key Transpilation Properties
 
@@ -882,7 +882,7 @@ Effect-inspired modules for secret safety, unit-safe time, deterministic retries
 | Command | Behavior |
 | --- | --- |
 | `oxide run <file.ox> [args...]` | Compile to bytecode and execute `pub fn main() -> Nil` on the Blood VM. |
-| `oxide build <path> [-o <out>] [--target js\|browser\|web\|esm\|blood\|native] [--lib] [--stdout]` | Transpile `.ox` to ES module `.js`, native `.blood` source, or compile a standalone native binary via Blood. |
+| `oxide build <path> [-o <out>] [--target js\|blood\|native] [--lib] [--stdout]` | Transpile `.ox` to ES module `.js` (default), native `.blood` source, or compile a standalone native binary via Blood. |
 | `oxide js <path> [-o <out>] [--stdout] [--lib]` | Alias for `oxide build`. |
 | `oxide check [--json] <path>` | Run type, effect, exhaustiveness, refinement, and `.d.ts` checks without executing. |
 | `oxide fmt [--check] <path>` | Format `.ox` files into canonical 2-space style (`--check` exits `1` if changes are needed). |

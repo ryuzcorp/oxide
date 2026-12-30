@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check & test Blood compiler suite
+        run: |
+          blood check
+          blood test
+
+      - name: Build oxide
+        run: blood build oxide.main -o bin/oxide --opt 2
+
+      - name: Format, check, test examples & conformance
+        run: |
+          ./bin/oxide fmt --check examples tests/conformance
+          ./bin/oxide check examples tests/conformance
+          ./bin/oxide test examples
+          ./scripts/conformance.sh
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build oxide (${{ matrix.target }})
+        run: |
+          mkdir -p dist
+          blood build oxide.main -o "dist/oxide-${{ matrix.target }}" --opt 2
+          chmod +x "dist/oxide-${{ matrix.target }}"
+          "./dist/oxide-${{ matrix.target }}" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxide-${{ matrix.target }}
+          path: dist/oxide-${{ matrix.target }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          chmod +x oxide-linux-amd64 oxide-linux-arm64
+          sha256sum oxide-linux-amd64 oxide-linux-arm64 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/oxide-linux-amd64
+            dist/oxide-linux-arm64
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

@@ -3,8 +3,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OXIDE="$ROOT/bin/oxide"
-NODE="${NODE:-/home/ryuz/.local/share/mise/installs/node/24/bin/node}"
-if ! [ -x "$NODE" ]; then NODE="$(command -v node)"; fi
+NODE="${NODE:-node}"
+if ! command -v "$NODE" >/dev/null 2>&1; then
+  echo "error: node is required for JS conformance checks" >&2
+  exit 1
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
