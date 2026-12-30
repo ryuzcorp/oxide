@@ -1,5 +1,10 @@
 import { FitAddon, init, Terminal } from "ghostty-web";
 import type { Diagnostic, OxideRuntime } from "./oxide";
+import {
+  extract_top_level_defs,
+  format_session_meta,
+  needs_more_input,
+} from "./repl_core.js";
 
 const HISTORY_KEY = "oxide.repl.history.v1";
 const MAX_HISTORY = 200;
@@ -77,82 +82,8 @@ const TERM_THEMES: Record<
 
 export interface ReplHooks {
   getEditorCode: () => string;
-  onSessionChange?: (defsCount: number, stmtsCount: number) => void;
+  onSessionChange?: (summary: string) => void;
   initialTheme?: TermThemeMode;
-}
-
-function countNonEmptyLines(s: string): number {
-  if (!s.trim()) return 0;
-  return s.split("\n").filter((l) => l.trim().length > 0).length;
-}
-
-function needsMoreInput(buf: string): boolean {
-  let braces = 0;
-  let parens = 0;
-  let brackets = 0;
-  let inStr = false;
-  for (let i = 0; i < buf.length; i++) {
-    const ch = buf[i];
-    if (inStr) {
-      if (ch === "\\" && i + 1 < buf.length) {
-        i++;
-      } else if (ch === '"') {
-        inStr = false;
-      }
-      continue;
-    }
-    if (ch === "/" && buf[i + 1] === "/") {
-      while (i < buf.length && buf[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === '"') {
-      inStr = true;
-      continue;
-    }
-    if (ch === "{") braces++;
-    else if (ch === "}") braces--;
-    else if (ch === "(") parens++;
-    else if (ch === ")") parens--;
-    else if (ch === "[") brackets++;
-    else if (ch === "]") brackets--;
-  }
-  if (braces > 0 || parens > 0 || brackets > 0 || inStr) return true;
-  const trimmed = buf.trimEnd();
-  return trimmed.endsWith("|>") || trimmed.endsWith("->") || trimmed.endsWith("=");
-}
-
-function extractTopLevelDefs(src: string): string {
-  const lines = src.split("\n");
-  const out: string[] = [];
-  let skippingMain = false;
-  let mainDepth = 0;
-  for (const line of lines) {
-    const t = line.trim();
-    if (!skippingMain && /^pub\s+fn\s+main\s*\(/.test(t)) {
-      skippingMain = true;
-      mainDepth = 0;
-      for (const ch of line) {
-        if (ch === "{") mainDepth++;
-        else if (ch === "}") mainDepth--;
-      }
-      if (mainDepth <= 0 && line.includes("}")) {
-        skippingMain = false;
-      }
-      continue;
-    }
-    if (skippingMain) {
-      for (const ch of line) {
-        if (ch === "{") mainDepth++;
-        else if (ch === "}") mainDepth--;
-      }
-      if (mainDepth <= 0) {
-        skippingMain = false;
-      }
-      continue;
-    }
-    out.push(line);
-  }
-  return out.join("\n").trim();
 }
 
 export class OxideRepl {
@@ -242,10 +173,7 @@ export class OxideRepl {
   }
 
   private notifySession(): void {
-    const defCount = (this.defs.match(/^(?:pub\s+)?(?:fn|type|effect|import|test)\b/gm) ?? [])
-      .length;
-    const stmtCount = countNonEmptyLines(this.stmts);
-    this.hooks.onSessionChange?.(defCount, stmtCount);
+    this.hooks.onSessionChange?.(format_session_meta(this.defs, this.stmts));
   }
 
   private currentPrompt(): string {
@@ -523,7 +451,7 @@ export class OxideRepl {
       return;
     }
 
-    if (needsMoreInput(combined)) {
+    if (needs_more_input(combined)) {
       this.pending = combined;
       this.prompt();
       return;
@@ -617,7 +545,7 @@ export class OxideRepl {
         break;
 
       case ":load": {
-        const extracted = extractTopLevelDefs(this.hooks.getEditorCode());
+        const extracted = extract_top_level_defs(this.hooks.getEditorCode());
         if (!extracted) {
           this.term.writeln(`${C.muted}no top-level definitions found in editor.${C.reset}`);
           break;

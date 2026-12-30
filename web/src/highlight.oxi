@@ -1,0 +1,354 @@
+// Pure Oxide syntax highlighter for Oxide (.oxi) and JavaScript (.js).
+// Operates on `List(String)` graphemes with tail recursion so it runs in
+// O(1) stack space in both the Blood VM and transpiled ES modules.
+pub type ScanOut {
+  ScanOut(String, List(String))
+}
+
+pub fn esc_html(s: String) -> String {
+  s |> string.replace("&", "&amp;") |> string.replace("<", "&lt;") |> string.replace(">", "&gt;")
+}
+
+fn wrap(cls_name: String, text: String) -> String {
+  "<span class=\"${cls_name}\">${text}</span>"
+}
+
+fn is_lower(ch: String) -> Bool {
+  string.contains("abcdefghijklmnopqrstuvwxyz", ch)
+}
+
+fn is_upper(ch: String) -> Bool {
+  string.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch)
+}
+
+fn is_digit(ch: String) -> Bool {
+  string.contains("0123456789", ch)
+}
+
+fn is_ident_start(ch: String) -> Bool {
+  is_lower(ch) || is_upper(ch) || ch == "_"
+}
+
+fn is_ident_cont(ch: String) -> Bool {
+  is_ident_start(ch) || is_digit(ch)
+}
+
+fn is_oxide_kw(w: String) -> Bool {
+  case w {
+    "pub" -> True
+    "import" -> True
+    "as" -> True
+    "type" -> True
+    "effect" -> True
+    "fn" -> True
+    "let" -> True
+    "assert" -> True
+    "case" -> True
+    "if" -> True
+    "needs" -> True
+    "fails" -> True
+    "provide" -> True
+    "try" -> True
+    "fail" -> True
+    "test" -> True
+    "where" -> True
+    _ -> False
+  }
+}
+
+fn is_oxide_bool(w: String) -> Bool {
+  case w {
+    "True" -> True
+    "False" -> True
+    "Nil" -> True
+    _ -> False
+  }
+}
+
+fn is_js_kw(w: String) -> Bool {
+  case w {
+    "const" -> True
+    "let" -> True
+    "var" -> True
+    "function" -> True
+    "return" -> True
+    "export" -> True
+    "import" -> True
+    "from" -> True
+    "as" -> True
+    "if" -> True
+    "else" -> True
+    "while" -> True
+    "for" -> True
+    "break" -> True
+    "continue" -> True
+    "switch" -> True
+    "case" -> True
+    "default" -> True
+    "try" -> True
+    "catch" -> True
+    "throw" -> True
+    "new" -> True
+    "class" -> True
+    "extends" -> True
+    "typeof" -> True
+    "instanceof" -> True
+    "true" -> True
+    "false" -> True
+    "null" -> True
+    "undefined" -> True
+    "of" -> True
+    "in" -> True
+    _ -> False
+  }
+}
+
+fn is_two_char_op(a: String, b: String) -> Bool {
+  case a + b {
+    "|>" -> True
+    "->" -> True
+    ".." -> True
+    "==" -> True
+    "!=" -> True
+    "<=" -> True
+    ">=" -> True
+    "&&" -> True
+    "||" -> True
+    _ -> False
+  }
+}
+
+fn first_char(s: String) -> String {
+  string.slice(s, 0, 1)
+}
+
+fn take_until_nl(xs: List(String), acc: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c, ..rest] if c == "\n" -> .ScanOut(acc, xs)
+    [c, ..rest] -> take_until_nl(rest, acc + c)
+  }
+}
+
+fn take_ident(xs: List(String), acc: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c, ..rest] if is_ident_cont(c) -> take_ident(rest, acc + c)
+    _ -> .ScanOut(acc, xs)
+  }
+}
+
+fn take_js_ident(xs: List(String), acc: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c, ..rest] if is_ident_cont(c) || c == "$" -> take_js_ident(rest, acc + c)
+    _ -> .ScanOut(acc, xs)
+  }
+}
+
+fn take_digits(xs: List(String), acc: String, allow_us: Bool) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c, ..rest] if is_digit(c) || (allow_us && c == "_") -> take_digits(rest, acc + c, allow_us)
+    _ -> .ScanOut(acc, xs)
+  }
+}
+
+fn take_triple_str(xs: List(String), acc: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c1, ..r1] if c1 == "\"" -> case r1 {
+      [c2, ..r2] if c2 == "\"" -> case r2 {
+        [c3, ..r3] if c3 == "\"" -> .ScanOut(acc + "\"\"\"", r3)
+        _ -> take_triple_str(r1, acc + c1)
+      }
+      _ -> take_triple_str(r1, acc + c1)
+    }
+    [c, ..rest] -> take_triple_str(rest, acc + c)
+  }
+}
+
+fn take_js_str(xs: List(String), quote: String, acc: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c, ..rest] if c == "\\" -> case rest {
+      [esc_ch, ..r2] -> take_js_str(r2, quote, acc + "\\" + esc_ch)
+      [] -> .ScanOut(acc + "\\", [])
+    }
+    [c, ..rest] if c == quote -> .ScanOut(acc + c, rest)
+    [c, ..rest] -> take_js_str(rest, quote, acc + c)
+  }
+}
+
+fn take_interp(xs: List(String), depth: Int, acc: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(acc, [])
+    [c, ..rest] if c == "}" && depth == 1 -> .ScanOut(acc, rest)
+    [c, ..rest] if c == "}" -> take_interp(rest, depth - 1, acc + "}")
+    [c, ..rest] if c == "{" -> take_interp(rest, depth + 1, acc + "{")
+    [c, ..rest] -> take_interp(rest, depth, acc + c)
+  }
+}
+
+fn take_ox_str_parts(xs: List(String), tok: fn(String) -> String, buf: String, out: String) -> ScanOut {
+  case xs {
+    [] -> .ScanOut(out + wrap(tok("str"), esc_html(buf)), [])
+    [c, ..rest] if c == "\\" -> case rest {
+      [esc_ch, ..r2] -> take_ox_str_parts(r2, tok, buf + "\\" + esc_ch, out)
+      [] -> .ScanOut(out + wrap(tok("str"), esc_html(buf + "\\")), [])
+    }
+    [c, ..rest] if c == "\"" -> .ScanOut(out + wrap(tok("str"), esc_html(buf + "\"")), rest)
+    [c, ..rest] if c == "$" -> case rest {
+      [b, ..r2] if b == "{" -> {
+        let .ScanOut(inner, after) = take_interp(r2, 1, "")
+        let open_tok = "$" + "{"
+        let prefix = out + wrap(tok("str"), esc_html(buf)) + wrap(tok("interp"), open_tok)
+        let mid = scan_oxide(string.to_graphemes(inner), tok, "")
+        let closed = prefix + mid + wrap(tok("interp"), "}")
+        take_ox_str_parts(after, tok, "", closed)
+      }
+      _ -> take_ox_str_parts(rest, tok, buf + c, out)
+    }
+    [c, ..rest] -> take_ox_str_parts(rest, tok, buf + c, out)
+  }
+}
+
+fn scan_oxide(xs: List(String), tok: fn(String) -> String, acc: String) -> String {
+  case xs {
+    [] -> acc
+    [c, ..rest] if c == "/" -> case rest {
+      [c2, ..r2] if c2 == "/" -> {
+        let .ScanOut(body, after) = take_until_nl(r2, "//")
+        scan_oxide(after, tok, acc + wrap(tok("cmt"), esc_html(body)))
+      }
+      _ -> scan_oxide(rest, tok, acc + esc_html(c))
+    }
+    [c, ..rest] if c == "\"" -> case rest {
+      [c2, ..r2] if c2 == "\"" -> case r2 {
+        [c3, ..r3] if c3 == "\"" -> {
+          let .ScanOut(body, after) = take_triple_str(r3, "\"\"\"")
+          scan_oxide(after, tok, acc + wrap(tok("str"), esc_html(body)))
+        }
+        _ -> {
+          let .ScanOut(seg, after) = take_ox_str_parts(rest, tok, "\"", "")
+          scan_oxide(after, tok, acc + seg)
+        }
+      }
+      _ -> {
+        let .ScanOut(seg, after) = take_ox_str_parts(rest, tok, "\"", "")
+        scan_oxide(after, tok, acc + seg)
+      }
+    }
+    [c, ..rest] if c == "." -> case rest {
+      [u, ..r2] if is_upper(u) -> {
+        let .ScanOut(word, after) = take_ident(r2, "." + u)
+        scan_oxide(after, tok, acc + wrap(tok("var"), esc_html(word)))
+      }
+      _ -> scan_oxide(rest, tok, acc + ".")
+    }
+    [c, ..rest] if c == "?" -> scan_oxide(rest, tok, acc + wrap(tok("op"), "?"))
+    [c, ..rest] if is_digit(c) -> {
+      let .ScanOut(int_part, after_int) = take_digits(rest, c, True)
+      case after_int {
+        [dot, ..r_dot] if dot == "." -> case r_dot {
+          [d, ..r_d] if is_digit(d) -> {
+            let .ScanOut(full_num, after_flt) = take_digits(r_d, int_part + "." + d, True)
+            scan_oxide(after_flt, tok, acc + wrap(tok("num"), full_num))
+          }
+          _ -> scan_oxide(after_int, tok, acc + wrap(tok("num"), int_part))
+        }
+        _ -> scan_oxide(after_int, tok, acc + wrap(tok("num"), int_part))
+      }
+    }
+    [c, ..rest] if is_ident_start(c) -> {
+      let .ScanOut(word, after) = take_ident(rest, c)
+      let styled = case is_oxide_kw(word) {
+        True -> wrap(tok("kw"), word)
+        False -> case is_oxide_bool(word) {
+          True -> wrap(tok("bool"), word)
+          False -> case is_upper(first_char(word)) {
+            True -> wrap(tok("ty"), word)
+            False -> case after {
+              [lp, .._r] if lp == "(" -> wrap(tok("fn"), word)
+              _ -> esc_html(word)
+            }
+          }
+        }
+      }
+      scan_oxide(after, tok, acc + styled)
+    }
+    [a, ..rest] -> case rest {
+      [b, ..r2] if is_two_char_op(a, b) -> {
+        scan_oxide(r2, tok, acc + wrap(tok("op"), esc_html(a + b)))
+      }
+      _ -> scan_oxide(rest, tok, acc + esc_html(a))
+    }
+  }
+}
+
+fn scan_js(xs: List(String), tok: fn(String) -> String, acc: String) -> String {
+  case xs {
+    [] -> acc
+    [c, ..rest] if c == "/" -> case rest {
+      [c2, ..r2] if c2 == "/" -> {
+        let .ScanOut(body, after) = take_until_nl(r2, "//")
+        scan_js(after, tok, acc + wrap(tok("cmt"), esc_html(body)))
+      }
+      _ -> scan_js(rest, tok, acc + esc_html(c))
+    }
+    [q, ..rest] if q == "\"" || q == "'" || q == "`" -> {
+      let .ScanOut(body, after) = take_js_str(rest, q, q)
+      scan_js(after, tok, acc + wrap(tok("str"), esc_html(body)))
+    }
+    [c, ..rest] if is_digit(c) -> {
+      let .ScanOut(num, after) = take_digits(rest, c, False)
+      scan_js(after, tok, acc + wrap(tok("num"), num))
+    }
+    [c, ..rest] if is_ident_start(c) || c == "$" -> {
+      let .ScanOut(word, after) = take_js_ident(rest, c)
+      let styled = case is_js_kw(word) {
+        True -> wrap(tok("kw"), word)
+        False -> case after {
+          [lp, .._r] if lp == "(" -> wrap(tok("fn"), word)
+          _ -> esc_html(word)
+        }
+      }
+      scan_js(after, tok, acc + styled)
+    }
+    [c, ..rest] -> scan_js(rest, tok, acc + esc_html(c))
+  }
+}
+
+pub fn oxide_html(src: String, tok: fn(String) -> String) -> String {
+  let html = scan_oxide(string.to_graphemes(src), tok, "")
+  case string.ends_with(src, "\n") {
+    True -> html + " "
+    False -> html
+  }
+}
+
+pub fn js_html(src: String, tok: fn(String) -> String) -> String {
+  scan_js(string.to_graphemes(src), tok, "")
+}
+
+test "highlights Oxide keywords, variants, strings, and interpolation" {
+  let tok = fn(k: String) -> String {
+    k
+  }
+  let out = oxide_html("pub fn hi(x: Option(Int)) { .Some(\"$" + "{x}\") }", tok)
+  assert string.contains(out, "<span class=\"kw\">pub</span>")
+  assert string.contains(out, "<span class=\"fn\">hi</span>")
+  assert string.contains(out, "<span class=\"ty\">Option</span>")
+  assert string.contains(out, "<span class=\"var\">.Some</span>")
+  assert string.contains(out, "<span class=\"interp\">$" + "{</span>")
+  assert string.contains(out, "<span class=\"interp\">}</span>")
+}
+
+test "escapes HTML inside Oxide and JS code" {
+  let tok = fn(k: String) -> String {
+    k
+  }
+  let out = oxide_html("<div>{x}</div>", tok)
+  assert string.contains(out, "&lt;")
+  assert string.contains(out, "&gt;")
+}

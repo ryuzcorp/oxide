@@ -843,7 +843,14 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
         fail_err.clone(),
     )
     let eff_e2 = NeedsRow { effects: ["'e2"], row_var: .None }
+    let eff_ev = NeedsRow { effects: ["'ev"], row_var: .None }
     let fail_err2 = FailsRow { errors: [.Skolem("'err2")], row_var: .None }
+    let app_view_fn_ty: Ty = .Fn {
+        params: [.Skolem("m"), send_fn_ty.clone()],
+        ret: Box.new(vnode_ty.clone()),
+        needs_row: eff_ev,
+        fails_row: FailsRow.empty(),
+    }
     let on_ready_fn_ty: Ty = .Fn {
         params: [send_fn_ty.clone()],
         ret: Box.new(.Nil),
@@ -854,11 +861,11 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
         mut ck,
         "ui.mount_app",
         ["m", "msg"],
-        ["e", "e2"],
+        ["e", "e2", "ev"],
         ["err", "err2"],
-        [.Str, .Skolem("m"), update_fn_ty.clone(), view_fn_ty.clone(), on_ready_fn_ty],
+        [.Str, .Skolem("m"), update_fn_ty.clone(), app_view_fn_ty, on_ready_fn_ty],
         .Nil,
-        NeedsRow { effects: ["Renderer", "'e", "'e2"], row_var: .None },
+        NeedsRow { effects: ["Renderer", "'e", "'e2", "'ev"], row_var: .None },
         FailsRow { errors: [.Skolem("'err"), .Skolem("'err2")], row_var: .None },
     )
     reg_builtin(

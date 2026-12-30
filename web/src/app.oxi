@@ -1,11 +1,32 @@
-// The oxide.build playground & REPL frontend — written in Oxide!
-// Uses Oxide's renderer-less Elm architecture (`ui.mount_app` + `WebRenderer`),
-// exhaustive `Msg` matching, explicit browser capabilities (`Renderer`, `Storage`),
-// and StyleX + `coatx` + `ghostty-web` + `oxide.wasm` via `./host.js`.
+// The oxide.build playground & REPL frontend — written in Oxide.
+// Renders the entire UI with Oxide JSX (`ui.mount_app` + `WebRenderer`),
+// decodes WASM JSON results with `schema.*`, highlights code via `highlight.oxi`,
+// and handles editor shortcuts with `Dom.prevent_default` + `Event` modifiers.
+// Only StyleX/coatx class lookup, oxide.wasm invocation, ghostty-web mounting,
+// and textarea selection/scroll/clipboard/drag primitives live in `./host.js`.
 import "./host.js" as host
+import highlight
+
+pub type DiagItem {
+  DiagItem(String, String, String, Int, Int, String)
+}
+
+pub type TestItem {
+  TestItem(String, Int, Bool, String)
+}
+
+pub type OutputView {
+  OutIdle(String)
+  OutOk(String, String)
+  OutFail(String, String, String, String)
+  OutCheckOk
+  OutCheckFail(Int)
+  OutTests(Int, Int, List(TestItem))
+  OutNoTests
+}
 
 pub type AppModel {
-  AppModel(String, String, String, String, String, Bool, String, String, String, Int, String, String, String, Bool)
+  AppModel(String, String, String, String, String, Bool, OutputView, List(DiagItem), String, String, String, String, String, String, Bool)
 }
 
 pub type Msg {
@@ -25,6 +46,442 @@ pub type Msg {
   ReplCmd(String)
 }
 
+fn decode_diag(jv: JsonValue) -> DiagItem
+  fails { ParseError }
+{
+  let code = schema.string(schema.field(jv, "code")?)?
+  let msg = schema.string(schema.field(jv, "message")?)?
+  let file = schema.string(schema.field(jv, "file")?)?
+  let line = schema.int(schema.field(jv, "line")?)?
+  let col = schema.int(schema.field(jv, "col")?)?
+  let hint = schema.string(schema.field(jv, "hint")?)?
+  .DiagItem(code, msg, file, line, col, hint)
+}
+
+fn decode_diags(raw_json: String) -> List(DiagItem) {
+  case try schema.decode(raw_json, fn(jv: JsonValue) -> List(DiagItem) fails { ParseError } {
+    schema.list(jv, decode_diag)?
+  }) {
+    .Ok(xs) -> xs
+    .Err(_) -> []
+  }
+}
+
+fn decode_test_item(jv: JsonValue) -> TestItem
+  fails { ParseError }
+{
+  let name = schema.string(schema.field(jv, "name")?)?
+  let line = schema.int(schema.field(jv, "line")?)?
+  let ok = schema.bool(schema.field(jv, "ok")?)?
+  let err = schema.string(schema.field(jv, "error")?)?
+  .TestItem(name, line, ok, err)
+}
+
+fn opt_str_field(jv: JsonValue, key: String, fallback: String) -> String {
+  case try schema.field(jv, key) {
+    .Ok(v) -> case try schema.string(v) {
+      .Ok(s) -> s
+      .Err(_) -> fallback
+    }
+    .Err(_) -> fallback
+  }
+}
+
+fn opt_bool_field(jv: JsonValue, key: String) -> Bool {
+  case try schema.field(jv, key) {
+    .Ok(v) -> case try schema.bool(v) {
+      .Ok(b) -> b
+      .Err(_) -> False
+    }
+    .Err(_) -> False
+  }
+}
+
+fn opt_int_field(jv: JsonValue, key: String) -> Int {
+  case try schema.field(jv, key) {
+    .Ok(v) -> case try schema.int(v) {
+      .Ok(n) -> n
+      .Err(_) -> 0
+    }
+    .Err(_) -> 0
+  }
+}
+
+fn opt_float_field(jv: JsonValue, key: String) -> Float {
+  case try schema.field(jv, key) {
+    .Ok(v) -> case try schema.float(v) {
+      .Ok(n) -> n
+      .Err(_) -> 0.0
+    }
+    .Err(_) -> 0.0
+  }
+}
+
+fn format_ms(ms: Float) -> String {
+  let tenths = float.round(ms * 10.0)
+  let whole = tenths / 10
+  let frac = tenths % 10
+  "${whole}.${frac} ms"
+}
+
+fn decode_diags_field(jv: JsonValue) -> List(DiagItem) {
+  case try schema.field(jv, "diagnostics") {
+    .Ok(dv) -> case try schema.list(dv, decode_diag) {
+      .Ok(xs) -> xs
+      .Err(_) -> []
+    }
+    .Err(_) -> []
+  }
+}
+
+fn decode_tests_field(jv: JsonValue) -> List(TestItem) {
+  case try schema.field(jv, "results") {
+    .Ok(rv) -> case try schema.list(rv, decode_test_item) {
+      .Ok(xs) -> xs
+      .Err(_) -> []
+    }
+    .Err(_) -> []
+  }
+}
+
+fn run_into_model(m: AppModel, code: String, keep_tab: Bool) -> AppModel {
+  let .AppModel(theme_mode, ex_id, _c, tab, wasm_label, wasm_ready, _o, _d, js_src, _diags_raw, _plain, _timing, session_meta, wasm_state, copied) = m
+  let raw = host.wasm_run(code)
+  case json.parse(raw) {
+    .None -> m
+    .Some(jv) -> {
+      let ok = opt_bool_field(jv, "ok")
+      let stdout = opt_str_field(jv, "stdout", "")
+      let stderr = opt_str_field(jv, "stderr", "")
+      let err_kind = opt_str_field(jv, "errorKind", "")
+      let err_msg = opt_str_field(jv, "error", "")
+      let timing = format_ms(opt_float_field(jv, "elapsedMs"))
+      let diags = decode_diags_field(jv)
+      let diag_count = list.len(diags)
+      let next_out = case ok {
+        True -> .OutOk(stdout, stderr)
+        False -> case diag_count > 0 {
+          True -> .OutCheckFail(diag_count)
+          False -> .OutFail(err_kind, err_msg, stdout, stderr)
+        }
+      }
+      let next_tab = case keep_tab {
+        True -> tab
+        False -> case diag_count > 0 {
+          True -> "diagnostics"
+          False -> "output"
+        }
+      }
+      let next_js = case next_tab == "js" {
+        True -> build_js_source(code)
+        False -> js_src
+      }
+      let plain = case ok {
+        True -> stdout + stderr
+        False -> case diag_count > 0 {
+          True -> format_diags_plain(diags, "")
+          False -> stdout + stderr + "\ncause[${err_kind}]: ${err_msg}"
+        }
+      }
+      .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, diags, next_js, raw, plain, timing, session_meta, wasm_state, copied)
+    }
+  }
+}
+
+fn build_js_source(code: String) -> String {
+  case json.parse(host.wasm_build_js(code)) {
+    .Some(jv) -> case opt_bool_field(jv, "ok") {
+      True -> opt_str_field(jv, "code", "")
+      False -> ""
+    }
+    .None -> ""
+  }
+}
+
+fn format_diags_plain(diags: List(DiagItem), acc: String) -> String {
+  case diags {
+    [] -> acc
+    [d, ..rest] -> {
+      let .DiagItem(code, msg, file, line, col, _hint) = d
+      let entry = "error[${code}] ${msg} (${file}:${line}:${col})"
+      let next_acc = case acc == "" {
+        True -> entry
+        False -> "${acc}\n${entry}"
+      }
+      format_diags_plain(rest, next_acc)
+    }
+  }
+}
+
+fn format_tests_plain(items: List(TestItem), acc: String) -> String {
+  case items {
+    [] -> acc
+    [t, ..rest] -> {
+      let .TestItem(name, _line, ok, err) = t
+      let row = case ok {
+        True -> "PASS ${name}"
+        False -> "FAIL ${name} — ${err}"
+      }
+      let next_acc = case acc == "" {
+        True -> row
+        False -> "${acc}\n${row}"
+      }
+      format_tests_plain(rest, next_acc)
+    }
+  }
+}
+
+fn has_error_line(diags: List(DiagItem), target: Int) -> Bool {
+  case diags {
+    [] -> False
+    [d, ..rest] -> {
+      let .DiagItem(_c, _m, _f, line, _col, _h) = d
+      case line == target {
+        True -> True
+        False -> has_error_line(rest, target)
+      }
+    }
+  }
+}
+
+fn build_gutter(idx: Int, total: Int, diags: List(DiagItem), acc: List(View)) -> List(View) {
+  case idx > total {
+    True -> list.reverse(acc)
+    False -> {
+      let cls_name = case has_error_line(diags, idx) {
+        True -> host.cls("gutter_err")
+        False -> host.cls("gutter_line")
+      }
+      let node = <div class={cls_name}>{"${idx}"}</div>
+      build_gutter(idx + 1, total, diags, [node, ..acc])
+    }
+  }
+}
+
+fn build_options(idx: Int, count: Int, acc: List(View)) -> List(View) {
+  case idx >= count {
+    True -> list.reverse(acc)
+    False -> {
+      let id = host.example_id(idx)
+      let label = host.example_label(idx)
+      let desc = host.example_desc(idx)
+      let opt = <option value={id} title={desc}>{label}</option>
+      build_options(idx + 1, count, [opt, ..acc])
+    }
+  }
+}
+
+fn build_diag_cards(diags: List(DiagItem), acc: List(View)) -> List(View) {
+  case diags {
+    [] -> list.reverse(acc)
+    [d, ..rest] -> {
+      let .DiagItem(code, msg, file, line, col, hint) = d
+      let hint_view = case hint == "" {
+        True -> ui.none()
+        False -> <div class={host.cls("diag_hint")}>{"hint: ${hint}"}</div>
+      }
+      let card = <button type="button" class={host.cls("diag_card")} on_click={fn(_ev: Event) -> Nil {
+        host.jump_to_line_col(line, col)
+      }}>
+        <div class={host.cls("diag_header")}>
+          <span class={host.cls("badge_error")}>{code}</span>
+          <span class={host.cls("muted")}>{"${file}:${line}:${col}"}</span>
+        </div>
+        <div class={host.cls("alert_title")}>{msg}</div>
+        {hint_view}
+      </button>
+      build_diag_cards(rest, [card, ..acc])
+    }
+  }
+}
+
+fn build_test_rows(items: List(TestItem), acc: List(View)) -> List(View) {
+  case items {
+    [] -> list.reverse(acc)
+    [t, ..rest] -> {
+      let .TestItem(name, line, ok, err) = t
+      let row = case ok {
+        True -> <div class={host.cls("test_row")}>
+          <span class={host.cls("ok_text")}>{"PASS"}</span>
+          <span>{name}</span>
+          <span class={host.cls("muted")}>{" :${line}"}</span>
+        </div>
+        False -> <div>
+          <div class={host.cls("test_row")}>
+            <span class={host.cls("err_text")}>{"FAIL"}</span>
+            <span>{name}</span>
+            <span class={host.cls("muted")}>{" :${line}"}</span>
+          </div>
+          <div class={host.cls("test_err_detail")}>{err}</div>
+        </div>
+      }
+      build_test_rows(rest, [row, ..acc])
+    }
+  }
+}
+
+fn render_output_panel(ov: OutputView) -> View {
+  case ov {
+    .OutIdle(msg) -> <span class={host.cls("muted")}>{msg}</span>
+    .OutOk(stdout, stderr) -> {
+      let body = case stdout == "" && stderr == "" {
+        True -> <span class={host.cls("muted")}>{"(no output)"}</span>
+        False -> <>
+          <span>{stdout}</span>
+          {case stderr == "" {
+            True -> ui.none()
+            False -> <span class={host.cls("err_text")}>{stderr}</span>
+          }}
+        </>
+      }
+      <>
+        <span class={host.cls("status_ok")}>{"● exit 0\n"}</span>
+        {body}
+      </>
+    }
+    .OutFail(kind, msg, stdout, stderr) -> <>
+      <span class={host.cls("status_err")}>{"● cause[${kind}]\n"}</span>
+      {case stdout == "" {
+        True -> ui.none()
+        False -> <span>{stdout}</span>
+      }}
+      {case stderr == "" {
+        True -> ui.none()
+        False -> <span class={host.cls("err_text")}>{stderr}</span>
+      }}
+      <span class={host.cls("err_text")}>{"cause[${kind}]: ${msg}\n"}</span>
+    </>
+    .OutCheckOk -> <span class={host.cls("ok_text")}>{"ok: checked 1 file (0 errors)"}</span>
+    .OutCheckFail(n) -> <span class={host.cls("err_text")}>{"Check failed (${n} error(s)). See Diagnostics tab."}</span>
+    .OutNoTests -> <span class={host.cls("muted")}>{"No top-level test \"...\" blocks found."}</span>
+    .OutTests(passed, failed, items) -> {
+      let sum_cls = case failed == 0 {
+        True -> host.cls("test_summary_ok")
+        False -> host.cls("test_summary_err")
+      }
+      <>
+        {..build_test_rows(items, [])}
+        <div class={sum_cls}>{"${passed} passed, ${failed} failed"}</div>
+      </>
+    }
+  }
+}
+
+fn leading_spaces(s: String, idx: Int, acc: String) -> String {
+  let ch = string.slice(s, idx, 1)
+  case ch == " " {
+    True -> leading_spaces(s, idx + 1, acc + " ")
+    False -> acc
+  }
+}
+
+fn find_line_start(s: String, pos: Int, idx: Int, last_nl: Int) -> Int {
+  case idx >= pos {
+    True -> last_nl
+    False -> case string.slice(s, idx, 1) == "\n" {
+      True -> find_line_start(s, pos, idx + 1, idx + 1)
+      False -> find_line_start(s, pos, idx + 1, last_nl)
+    }
+  }
+}
+
+fn handle_editor_keydown(ev: Event, code: String, send: fn(Msg) -> Nil) -> Nil
+  needs { Dom }
+{
+  let mod = ev.ctrl_key || ev.meta_key
+  case mod && ev.key == "Enter" {
+    True -> {
+      Dom.prevent_default(ev)
+      send(.RunCode)
+    }
+    False -> case mod && ev.shift_key && (ev.key == "f" || ev.key == "F") {
+      True -> {
+        Dom.prevent_default(ev)
+        send(.FormatCode)
+      }
+      False -> case ev.key == "Tab" {
+        True -> {
+          Dom.prevent_default(ev)
+          let start = float.round(host.sel_start())
+          let end = float.round(host.sel_end())
+          let total = string.len(code)
+          case ev.shift_key {
+            True -> {
+              let ls = find_line_start(code, start, 0, 0)
+              case string.slice(code, ls, 2) == "  " {
+                True -> {
+                  let next_code = string.slice(code, 0, ls) + string.slice(code, ls + 2, total)
+                  let ns = int.max(ls, start - 2)
+                  let ne = int.max(ls, end - 2)
+                  host.set_editor_value_sel(next_code, ns, ne)
+                  send(.EditCode(next_code))
+                }
+                False -> Nil
+              }
+            }
+            False -> {
+              let next_code = string.slice(code, 0, start) + "  " + string.slice(code, end, total)
+              host.set_editor_value_sel(next_code, start + 2, start + 2)
+              send(.EditCode(next_code))
+            }
+          }
+        }
+        False -> case ev.key == "Enter" {
+          True -> {
+            let start = float.round(host.sel_start())
+            let end = float.round(host.sel_end())
+            let total = string.len(code)
+            let ls = find_line_start(code, start, 0, 0)
+            let cur_line = string.slice(code, ls, start - ls)
+            let indent = leading_spaces(cur_line, 0, "")
+            let extra = case string.ends_with(string.trim(cur_line), "{") {
+              True -> "  "
+              False -> ""
+            }
+            case indent != "" || extra != "" {
+              True -> {
+                Dom.prevent_default(ev)
+                let ins = "\n" + indent + extra
+                let next_code = string.slice(code, 0, start) + ins + string.slice(code, end, total)
+                let np = start + string.len(ins)
+                host.set_editor_value_sel(next_code, np, np)
+                send(.EditCode(next_code))
+              }
+              False -> Nil
+            }
+          }
+          False -> Nil
+        }
+      }
+    }
+  }
+}
+
+fn logo_icon() -> View {
+  <svg view_box="0 0 24 24" width="20" height="20" aria-hidden="true">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-width="1.6"></rect>
+    <path d="M7.5 8.5l4 3.5-4 3.5M13 15.5h3.5" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+  </svg>
+}
+
+fn chevron_icon() -> View {
+  <svg width="14" height="14" view_box="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m6 9 6 6 6-6"></path>
+  </svg>
+}
+
+fn theme_icon(mode: String) -> View {
+  case mode {
+    "dark" -> <svg width="15" height="15" view_box="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="4"></circle>
+      <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+    </svg>
+    _ -> <svg width="15" height="15" view_box="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path>
+    </svg>
+  }
+}
+
 pub fn load_theme() -> String
   needs { Storage }
 {
@@ -37,110 +494,123 @@ pub fn load_theme() -> String
 pub fn initial_model(theme_mode: String) -> AppModel {
   let code = host.default_code()
   host.set_code_ref(code)
-  .AppModel(theme_mode, "hello", code, "output", "loading wasm…", False, "<span style=\"opacity:0.65\">Loading oxide.wasm…</span>", "[]", "<span style=\"opacity:0.65\">ES module output appears here.</span>", 0, "", "0 defs · 0 lets", "ok", False)
+  .AppModel(theme_mode, "hello", code, "output", "loading wasm…", False, .OutIdle("Loading oxide.wasm…"), [], "", "[]", "", "", "0 defs · 0 lets", "loading", False)
 }
 
 pub fn update(m: AppModel, msg: Msg) -> AppModel
   needs { Storage }
 {
-  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied) = m
+  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied) = m
   case msg {
     .WasmReady(label) -> {
-      let r = host.exec_run(code)
-      let next_out = host.json_str(r, "html", "")
-      let next_diags = host.json_str(r, "diags", "[]")
-      let next_count = float.round(host.json_num(r, "count"))
-      let next_timing = host.json_str(r, "timing", "")
-      let next_tab = case host.json_bool(r, "openDiag") {
-        True -> "diagnostics"
-        False -> "output"
-      }
-      .AppModel(theme_mode, ex_id, code, next_tab, label, True, next_out, next_diags, js_html, next_count, next_timing, session_meta, "ok", copied)
+      let ready_m = .AppModel(theme_mode, ex_id, code, tab, label, True, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, "ok", copied)
+      run_into_model(ready_m, code, False)
     }
-    .WasmFailed(err) -> .AppModel(theme_mode, ex_id, code, "output", "wasm failed", False, "Failed to load oxide.wasm: ${err}", "[]", js_html, 0, "", session_meta, "err", copied)
-    .SessionUpdated(meta) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, meta, wasm_state, copied)
+    .WasmFailed(err) -> .AppModel(theme_mode, ex_id, code, "output", "wasm failed", False, .OutFail("load", err, "", ""), [], js_src, "[]", err, "", session_meta, "err", copied)
+    .SessionUpdated(meta) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, meta, wasm_state, copied)
     .SelectExample(next_ex) -> {
       let next_code = host.example_code(next_ex)
       host.set_code_ref(next_code)
+      let base = .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied)
       case wasm_ready {
-        True -> {
-          let r = host.exec_run(next_code)
-          let next_out = host.json_str(r, "html", "")
-          let next_diags = host.json_str(r, "diags", "[]")
-          let next_count = float.round(host.json_num(r, "count"))
-          let next_timing = host.json_str(r, "timing", "")
-          let next_js = case tab == "js" {
-            True -> host.json_str(host.exec_build_js(next_code), "html", js_html)
-            False -> js_html
-          }
-          .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, next_out, next_diags, next_js, next_count, next_timing, session_meta, wasm_state, copied)
-        }
-        False -> .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_html, "[]", js_html, 0, timing, session_meta, wasm_state, copied)
+        True -> run_into_model(base, next_code, True)
+        False -> base
       }
     }
     .EditCode(next_code) -> {
       host.set_code_ref(next_code)
       case tab == "js" && wasm_ready {
         True -> {
-          let jr = host.exec_build_js(next_code)
-          .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_html, host.json_str(jr, "diags", diags_json), host.json_str(jr, "html", js_html), float.round(host.json_num(jr, "count")), timing, session_meta, wasm_state, copied)
+          let raw = host.wasm_build_js(next_code)
+          case json.parse(raw) {
+            .Some(jv) -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied)
+            .None -> m
+          }
         }
-        False -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied)
+        False -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied)
       }
     }
     .RunCode -> case wasm_ready {
       False -> m
-      True -> {
-        let r = host.exec_run(code)
-        let next_tab = case host.json_bool(r, "openDiag") {
-          True -> "diagnostics"
-          False -> "output"
-        }
-        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, host.json_str(r, "html", ""), host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), host.json_str(r, "timing", ""), session_meta, wasm_state, copied)
-      }
+      True -> run_into_model(m, code, False)
     }
     .CheckCode -> case wasm_ready {
       False -> m
       True -> {
-        let r = host.exec_check(code)
-        let next_tab = case host.json_bool(r, "openDiag") {
-          True -> "diagnostics"
-          False -> "output"
+        let raw = host.wasm_check(code)
+        let next_diags = decode_diags(raw)
+        let n = list.len(next_diags)
+        let next_out = case n == 0 {
+          True -> .OutCheckOk
+          False -> .OutCheckFail(n)
         }
-        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, host.json_str(r, "html", ""), host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), host.json_str(r, "timing", ""), session_meta, wasm_state, copied)
+        let next_tab = case n == 0 {
+          True -> "output"
+          False -> "diagnostics"
+        }
+        let plain = case n == 0 {
+          True -> "ok: checked 1 file (0 errors)"
+          False -> format_diags_plain(next_diags, "")
+        }
+        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, next_diags, js_src, raw, plain, "", session_meta, wasm_state, copied)
       }
     }
     .TestCode -> case wasm_ready {
       False -> m
       True -> {
-        let r = host.exec_test(code)
-        let next_tab = case host.json_bool(r, "openDiag") {
-          True -> "diagnostics"
-          False -> "output"
+        let raw = host.wasm_test(code)
+        case json.parse(raw) {
+          .None -> m
+          .Some(jv) -> {
+            let next_diags = decode_diags_field(jv)
+            let timing_s = format_ms(opt_float_field(jv, "elapsedMs"))
+            case list.len(next_diags) > 0 {
+              True -> .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, .OutCheckFail(list.len(next_diags)), next_diags, js_src, raw, format_diags_plain(next_diags, ""), timing_s, session_meta, wasm_state, copied)
+              False -> {
+                let items = decode_tests_field(jv)
+                let passed = opt_int_field(jv, "passed")
+                let failed = opt_int_field(jv, "failed")
+                let next_out = case list.len(items) == 0 {
+                  True -> .OutNoTests
+                  False -> .OutTests(passed, failed, items)
+                }
+                let plain = "${format_tests_plain(items, "")}\n${passed} passed, ${failed} failed"
+                .AppModel(theme_mode, ex_id, code, "output", wasm_label, wasm_ready, next_out, [], js_src, raw, plain, timing_s, session_meta, wasm_state, copied)
+              }
+            }
+          }
         }
-        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, host.json_str(r, "html", ""), host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), host.json_str(r, "timing", ""), session_meta, wasm_state, copied)
       }
     }
     .FormatCode -> case wasm_ready {
       False -> m
       True -> {
-        let r = host.exec_fmt(code)
-        case host.json_bool(r, "ok") {
-          True -> {
-            let formatted = host.json_str(r, "code", code)
-            host.set_code_ref(formatted)
-            .AppModel(theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_html, "[]", js_html, 0, timing, session_meta, wasm_state, copied)
+        let raw = host.wasm_fmt(code)
+        case json.parse(raw) {
+          .None -> m
+          .Some(jv) -> case opt_bool_field(jv, "ok") {
+            True -> {
+              let formatted = opt_str_field(jv, "code", code)
+              host.set_code_ref(formatted)
+              .AppModel(theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied)
+            }
+            False -> {
+              let next_diags = decode_diags_field(jv)
+              .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, .OutCheckFail(list.len(next_diags)), next_diags, js_src, raw, format_diags_plain(next_diags, ""), timing, session_meta, wasm_state, copied)
+            }
           }
-          False -> .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, out_html, host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), timing, session_meta, wasm_state, copied)
         }
       }
     }
     .SetTab(next_tab) -> case next_tab == "js" && wasm_ready {
       True -> {
-        let jr = host.exec_build_js(code)
-        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_html, host.json_str(jr, "diags", diags_json), host.json_str(jr, "html", js_html), float.round(host.json_num(jr, "count")), timing, session_meta, wasm_state, copied)
+        let raw = host.wasm_build_js(code)
+        case json.parse(raw) {
+          .Some(jv) -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied)
+          .None -> m
+        }
       }
-      False -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied)
+      False -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied)
     }
     .ToggleTheme -> {
       let next_mode = case theme_mode {
@@ -149,10 +619,10 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
       }
       local_storage.set("oxide.theme.v1", next_mode)
       host.repl_set_theme(next_mode)
-      .AppModel(next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied)
+      .AppModel(next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied)
     }
-    .CopyResult -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, True)
-    .ResetCopyLabel -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, False)
+    .CopyResult -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, True)
+    .ResetCopyLabel -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, False)
     .ReplCmd(cmd) -> {
       host.repl_cmd(cmd)
       m
@@ -160,13 +630,14 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
   }
 }
 
-pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
-  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied) = m
+pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
+  needs { Dom }
+{
+  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied) = m
+  let diag_count = list.len(diags)
+  let total_lines = list.len(string.split(code, "\n"))
   let wasm_badge_cls = case wasm_state {
-    "ok" -> case wasm_ready {
-      True -> host.cls("badge_success")
-      False -> host.cls("badge_secondary")
-    }
+    "ok" -> host.cls("badge_success")
     "err" -> host.cls("badge_error")
     _ -> host.cls("badge_secondary")
   }
@@ -177,6 +648,11 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
   let copy_label = case copied {
     True -> "Copied!"
     False -> "Copy"
+  }
+  let copy_payload = case tab {
+    "js" -> js_src
+    "diagnostics" -> diags_raw
+    _ -> plain_out
   }
   let diag_badge = case diag_count > 0 {
     True -> <span class={host.cls("tab_badge")}>{"${diag_count}"}</span>
@@ -210,10 +686,25 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
     True -> False
     False -> True
   }
+  let ex_count = float.round(host.example_count())
+  let diag_content = case diag_count == 0 {
+    True -> <div class={host.cls("diag_ok")}>
+      <div class={host.cls("alert_title")}>{"No errors"}</div>
+      <div class={host.cls("alert_desc")}>{"Types, effects, exhaustiveness, and refinements verified."}</div>
+    </div>
+    False -> <>{..build_diag_cards(diags, [])}</>
+  }
+  let js_view_node = case js_src == "" && diag_count > 0 {
+    True -> <span class={host.cls("err_text")}>{"Cannot emit JS — fix ${diag_count} diagnostic(s) first."}</span>
+    False -> case js_src == "" {
+      True -> <span class={host.cls("muted")}>{"ES module output appears here."}</span>
+      False -> ui.raw(highlight.js_html(js_src, host.tok_cls))
+    }
+  }
   <div key="app-shell" class={host.app_class(theme_mode)} style={host.app_style(theme_mode)}>
     <header class={host.cls("topbar")}>
       <div class={host.cls("brand")}>
-        <span>{ui.raw(host.logo_svg())}</span>
+        {logo_icon()}
         <span class={host.cls("wordmark")}>{"oxide"}</span>
         <span class={host.cls("domain")}>{"oxide.build"}</span>
         <span class={host.cls("version")}>{"v0.1"}</span>
@@ -222,8 +713,8 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
         <div class={host.cls("select_wrap")} title="Load an example program">
           <select id="example-select" aria-label="Example program" class={host.cls("select")} value={ex_id} on_change={fn(ev: Event) -> Nil {
             send(.SelectExample(ev.value))
-          }}>{ui.raw(host.examples_options_html(ex_id))}</select>
-          <span class={host.cls("select_icon")} aria-hidden="true">{ui.raw(host.chevron_svg())}</span>
+          }}>{..build_options(0, ex_count, [])}</select>
+          <span class={host.cls("select_icon")} aria-hidden="true">{chevron_icon()}</span>
         </div>
         <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
           send(.RunCode)
@@ -242,7 +733,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
         <span class={wasm_badge_cls}>{wasm_label}</span>
         <button type="button" class={host.cls("btn_theme")} title={theme_title} aria-label="Toggle theme" on_click={fn(_ev: Event) -> Nil {
           send(.ToggleTheme)
-        }}>{ui.raw(host.theme_icon_svg(theme_mode))}</button>
+        }}>{theme_icon(theme_mode)}</button>
         <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">{"GitHub"}</a>
         <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide/blob/main/DOCS.md" target="_blank" rel="noreferrer">{"Docs"}</a>
       </div>
@@ -263,10 +754,10 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
             </div>
           </div>
           <div class={host.cls("editor_body")}>
-            <div id="editor-gutter" class={host.cls("gutter")} aria-hidden="true">{ui.raw(host.render_gutter_html(code, diags_json))}</div>
+            <div id="editor-gutter" class={host.cls("gutter")} aria-hidden="true">{..build_gutter(1, total_lines, diags, [])}</div>
             <div class={host.cls("editor_stage")}>
               <pre id="highlight-layer" class={host.cls("highlight_layer")} aria-hidden="true">
-                <code>{ui.raw(host.render_oxide_html(code))}</code>
+                <code>{ui.raw(highlight.oxide_html(code, host.tok_cls))}</code>
               </pre>
               <textarea id="editor-input" class={host.cls("editor_input")} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Oxide source editor" value={code} on_input={fn(ev: Event) -> Nil {
                 send(.EditCode(ev.value))
@@ -274,13 +765,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
               }} on_scroll={fn(_ev: Event) -> Nil {
                 host.sync_scroll()
               }} on_keydown={fn(ev: Event) -> Nil {
-                host.handle_editor_key(ev, fn() -> Nil {
-                  send(.RunCode)
-                }, fn() -> Nil {
-                  send(.FormatCode)
-                }, fn(next_c: String) -> Nil {
-                  send(.EditCode(next_c))
-                })
+                handle_editor_keydown(ev, code, send)
               }}>{code}</textarea>
             </div>
           </div>
@@ -309,7 +794,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
             <div class={host.cls("pane_actions")}>
               <span class={host.cls("pane_meta")}>{timing}</span>
               <button type="button" class={host.cls("btn_mini")} title="Copy current result" on_click={fn(_ev: Event) -> Nil {
-                host.copy_active(tab, fn() -> Nil {
+                host.copy_text(copy_payload, fn() -> Nil {
                   send(.CopyResult)
                 }, fn() -> Nil {
                   send(.ResetCopyLabel)
@@ -319,14 +804,14 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
           </div>
           <div class={host.cls("result_body")}>
             <div class={out_panel_cls} role="tabpanel">
-              <pre class={host.cls("output_view")}>{ui.raw(out_html)}</pre>
+              <pre class={host.cls("output_view")}>{render_output_panel(out_view)}</pre>
             </div>
             <div class={diag_panel_cls} role="tabpanel">
-              <div id="diag-list" class={host.cls("diag_list")}>{ui.raw(host.render_diag_list_html(diags_json))}</div>
+              <div id="diag-list" class={host.cls("diag_list")}>{diag_content}</div>
             </div>
             <div class={js_panel_cls} role="tabpanel">
               <pre class={host.cls("js_view")}>
-                <code>{ui.raw(js_html)}</code>
+                <code>{js_view_node}</code>
               </pre>
             </div>
           </div>
@@ -370,16 +855,14 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
 }
 
 pub fn main() -> Nil
-  needs { Renderer, Storage }
+  needs { Renderer, Storage, Dom }
 {
   let mode = load_theme()
   let init_m = initial_model(mode)
   provide { Renderer: WebRenderer } {
     ui.mount_app("#app", init_m, update, view, fn(send: fn(Msg) -> Nil) -> Nil {
-      host.after_render()
       host.boot_runtime(mode, fn(label: String) -> Nil {
         send(.WasmReady(label))
-        host.after_render()
       }, fn(err: String) -> Nil {
         send(.WasmFailed(err))
       }, fn(meta: String) -> Nil {

@@ -1,0 +1,150 @@
+// Pure Oxide REPL helpers: multi-line balance detection, editor def extraction,
+// and session counters. Shared between the browser REPL and Oxide tests.
+pub type Balance {
+  Balance(Int, Int, Int, Bool)
+}
+
+fn skip_to_nl(xs: List(String)) -> List(String) {
+  case xs {
+    [] -> []
+    [c, ..rest] if c == "\n" -> rest
+    [_, ..rest] -> skip_to_nl(rest)
+  }
+}
+
+fn scan_balance(xs: List(String), braces: Int, parens: Int, brackets: Int, in_str: Bool) -> Balance {
+  case xs {
+    [] -> .Balance(braces, parens, brackets, in_str)
+    [c, ..rest] if in_str && c == "\\" -> case rest {
+      [_, ..r2] -> scan_balance(r2, braces, parens, brackets, True)
+      [] -> .Balance(braces, parens, brackets, True)
+    }
+    [c, ..rest] if in_str && c == "\"" -> scan_balance(rest, braces, parens, brackets, False)
+    [_, ..rest] if in_str -> scan_balance(rest, braces, parens, brackets, True)
+    [c, ..rest] if c == "/" -> case rest {
+      [c2, ..r2] if c2 == "/" -> scan_balance(skip_to_nl(r2), braces, parens, brackets, False)
+      _ -> scan_balance(rest, braces, parens, brackets, False)
+    }
+    [c, ..rest] if c == "\"" -> scan_balance(rest, braces, parens, brackets, True)
+    [c, ..rest] if c == "{" -> scan_balance(rest, braces + 1, parens, brackets, False)
+    [c, ..rest] if c == "}" -> scan_balance(rest, braces - 1, parens, brackets, False)
+    [c, ..rest] if c == "(" -> scan_balance(rest, braces, parens + 1, brackets, False)
+    [c, ..rest] if c == ")" -> scan_balance(rest, braces, parens - 1, brackets, False)
+    [c, ..rest] if c == "[" -> scan_balance(rest, braces, parens, brackets + 1, False)
+    [c, ..rest] if c == "]" -> scan_balance(rest, braces, parens, brackets - 1, False)
+    [_, ..rest] -> scan_balance(rest, braces, parens, brackets, False)
+  }
+}
+
+pub fn needs_more_input(buf: String) -> Bool {
+  let .Balance(b, p, k, in_str) = scan_balance(string.to_graphemes(buf), 0, 0, 0, False)
+  case b > 0 || p > 0 || k > 0 || in_str {
+    True -> True
+    False -> {
+      let t = string.trim(buf)
+      string.ends_with(t, "|>") || string.ends_with(t, "->") || string.ends_with(t, "=")
+    }
+  }
+}
+
+fn delta_braces(xs: List(String), d: Int) -> Int {
+  case xs {
+    [] -> d
+    [c, ..rest] if c == "{" -> delta_braces(rest, d + 1)
+    [c, ..rest] if c == "}" -> delta_braces(rest, d - 1)
+    [_, ..rest] -> delta_braces(rest, d)
+  }
+}
+
+fn filter_main(lines: List(String), skipping: Bool, depth: Int, acc: List(String)) -> List(String) {
+  case lines {
+    [] -> list.reverse(acc)
+    [line, ..rest] -> {
+      let t = string.trim(line)
+      case skipping {
+        True -> {
+          let next_d = delta_braces(string.to_graphemes(line), depth)
+          case next_d <= 0 {
+            True -> filter_main(rest, False, 0, acc)
+            False -> filter_main(rest, True, next_d, acc)
+          }
+        }
+        False -> case string.starts_with(t, "pub fn main(") || string.starts_with(t, "pub fn main (") {
+          True -> {
+            let next_d = delta_braces(string.to_graphemes(line), 0)
+            let still_skip = case next_d <= 0 && string.contains(line, "}") {
+              True -> False
+              False -> True
+            }
+            filter_main(rest, still_skip, next_d, acc)
+          }
+          False -> filter_main(rest, False, 0, [line, ..acc])
+        }
+      }
+    }
+  }
+}
+
+pub fn extract_top_level_defs(src: String) -> String {
+  let kept = filter_main(string.split(src, "\n"), False, 0, [])
+  string.trim(string.join(kept, "\n"))
+}
+
+fn is_def_line(t: String) -> Bool {
+  string.starts_with(t, "fn ") || string.starts_with(t, "pub ") || string.starts_with(t, "type ") || string.starts_with(t, "effect ") || string.starts_with(t, "import ") || string.starts_with(t, "test ")
+}
+
+fn count_defs_loop(lines: List(String), acc: Int) -> Int {
+  case lines {
+    [] -> acc
+    [line, ..rest] -> case is_def_line(string.trim(line)) {
+      True -> count_defs_loop(rest, acc + 1)
+      False -> count_defs_loop(rest, acc)
+    }
+  }
+}
+
+fn count_nonempty_loop(lines: List(String), acc: Int) -> Int {
+  case lines {
+    [] -> acc
+    [line, ..rest] -> case string.trim(line) == "" {
+      True -> count_nonempty_loop(rest, acc)
+      False -> count_nonempty_loop(rest, acc + 1)
+    }
+  }
+}
+
+pub fn format_session_meta(defs: String, stmts: String) -> String {
+  let d = count_defs_loop(string.split(defs, "\n"), 0)
+  let s = count_nonempty_loop(string.split(stmts, "\n"), 0)
+  let dw = case d == 1 {
+    True -> "def"
+    False -> "defs"
+  }
+  let sw = case s == 1 {
+    True -> "let"
+    False -> "lets"
+  }
+  "${d} ${dw} · ${s} ${sw}"
+}
+
+test "needs_more_input detects unclosed blocks, strings, and trailing pipes" {
+  assert needs_more_input("fn f(x: Int) -> Int {") == True
+  assert needs_more_input("fn f(x: Int) -> Int { x }") == False
+  assert needs_more_input("[1, 2,") == True
+  assert needs_more_input("\"hello") == True
+  assert needs_more_input("xs |>") == True
+  assert needs_more_input("1 + 2") == False
+}
+
+test "extract_top_level_defs drops pub fn main" {
+  let src = "pub fn add(a: Int, b: Int) -> Int {\n  a + b\n}\n\npub fn main() -> Nil {\n  Nil\n}\n"
+  let defs = extract_top_level_defs(src)
+  assert string.contains(defs, "pub fn add")
+  assert string.contains(defs, "pub fn main") == False
+}
+
+test "format_session_meta pluralizes correctly" {
+  assert format_session_meta("", "") == "0 defs · 0 lets"
+  assert format_session_meta("fn a() -> Int { 1 }", "let x = 1") == "1 def · 1 let"
+}

@@ -146,7 +146,7 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
   };
   const isEventAttr = (k) => k.startsWith("on_") || k.startsWith("on-") || (k.length > 2 && k.startsWith("on") && k[2] >= "A" && k[2] <= "Z");
   const eventNameOf = (k) => (k.startsWith("on_") || k.startsWith("on-")) ? k.slice(3).toLowerCase() : k.slice(2).toLowerCase();
-  const normAttrName = (k) => (k === "class_name" || k === "className" ? "class" : (k === "html_for" || k === "htmlFor" ? "for" : k));
+  const normAttrName = (k) => (k === "class_name" || k === "className" ? "class" : (k === "html_for" || k === "htmlFor" ? "for" : (k === "view_box" ? "viewBox" : k)));
   const renderToString = (v) => {
     if (!v || !v.$vnode || v.kind === "none") return "";
     if (v.kind === "text") return escHtml(v.text);
@@ -1074,6 +1074,869 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
 })());
 
 import * as host from "./host.js";
+import * as highlight from "./highlight.js";
+
+function decode_diag(jv) {
+  const __v0 = __ox.builtins["schema.string"](__ox.builtins["schema.field"](jv, "code"));
+  const code = __v0;
+  const __v1 = __ox.builtins["schema.string"](__ox.builtins["schema.field"](jv, "message"));
+  const msg = __v1;
+  const __v2 = __ox.builtins["schema.string"](__ox.builtins["schema.field"](jv, "file"));
+  const file = __v2;
+  const __v3 = __ox.builtins["schema.int"](__ox.builtins["schema.field"](jv, "line"));
+  const line = __v3;
+  const __v4 = __ox.builtins["schema.int"](__ox.builtins["schema.field"](jv, "col"));
+  const col = __v4;
+  const __v5 = __ox.builtins["schema.string"](__ox.builtins["schema.field"](jv, "hint"));
+  const hint = __v5;
+  return __ox.variant("DiagItem", [code, msg, file, line, col, hint]);
+}
+
+function decode_diags(raw_json) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.decode"](raw_json, ((jv) => {
+    return __ox.builtins["schema.list"](jv, decode_diag);
+  })));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const xs = __s0.$a[0];
+    return xs;
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return __ox.EMPTY;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function decode_test_item(jv) {
+  const __v0 = __ox.builtins["schema.string"](__ox.builtins["schema.field"](jv, "name"));
+  const name = __v0;
+  const __v1 = __ox.builtins["schema.int"](__ox.builtins["schema.field"](jv, "line"));
+  const line = __v1;
+  const __v2 = __ox.builtins["schema.bool"](__ox.builtins["schema.field"](jv, "ok"));
+  const ok = __v2;
+  const __v3 = __ox.builtins["schema.string"](__ox.builtins["schema.field"](jv, "error"));
+  const err = __v3;
+  return __ox.variant("TestItem", [name, line, ok, err]);
+}
+
+function opt_str_field(jv, key, fallback) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.field"](jv, key));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const v = __s0.$a[0];
+    const __s1 = __ox.tryCall(() => __ox.builtins["schema.string"](v));
+    if ((__s1 && __s1.$tag === "Ok" && __s1.$a.length === 1)) {
+      const s = __s1.$a[0];
+      return s;
+    }
+    if ((__s1 && __s1.$tag === "Err" && __s1.$a.length === 1)) {
+      return fallback;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return fallback;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function opt_bool_field(jv, key) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.field"](jv, key));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const v = __s0.$a[0];
+    const __s1 = __ox.tryCall(() => __ox.builtins["schema.bool"](v));
+    if ((__s1 && __s1.$tag === "Ok" && __s1.$a.length === 1)) {
+      const b = __s1.$a[0];
+      return b;
+    }
+    if ((__s1 && __s1.$tag === "Err" && __s1.$a.length === 1)) {
+      return false;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return false;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function opt_int_field(jv, key) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.field"](jv, key));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const v = __s0.$a[0];
+    const __s1 = __ox.tryCall(() => __ox.builtins["schema.int"](v));
+    if ((__s1 && __s1.$tag === "Ok" && __s1.$a.length === 1)) {
+      const n = __s1.$a[0];
+      return n;
+    }
+    if ((__s1 && __s1.$tag === "Err" && __s1.$a.length === 1)) {
+      return 0;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return 0;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function opt_float_field(jv, key) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.field"](jv, key));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const v = __s0.$a[0];
+    const __s1 = __ox.tryCall(() => __ox.builtins["schema.float"](v));
+    if ((__s1 && __s1.$tag === "Ok" && __s1.$a.length === 1)) {
+      const n = __s1.$a[0];
+      return n;
+    }
+    if ((__s1 && __s1.$tag === "Err" && __s1.$a.length === 1)) {
+      return 0.0;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return 0.0;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function format_ms(ms) {
+  const __v0 = __ox.builtins["float.round"]((ms * 10.0));
+  const tenths = __v0;
+  const __v1 = __ox.idiv(tenths, 10);
+  const whole = __v1;
+  const __v2 = __ox.imod(tenths, 10);
+  const frac = __v2;
+  return (__ox.fmt(whole) + "." + __ox.fmt(frac) + " ms");
+}
+
+function decode_diags_field(jv) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.field"](jv, "diagnostics"));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const dv = __s0.$a[0];
+    const __s1 = __ox.tryCall(() => __ox.builtins["schema.list"](dv, decode_diag));
+    if ((__s1 && __s1.$tag === "Ok" && __s1.$a.length === 1)) {
+      const xs = __s1.$a[0];
+      return xs;
+    }
+    if ((__s1 && __s1.$tag === "Err" && __s1.$a.length === 1)) {
+      return __ox.EMPTY;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return __ox.EMPTY;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function decode_tests_field(jv) {
+  const __s0 = __ox.tryCall(() => __ox.builtins["schema.field"](jv, "results"));
+  if ((__s0 && __s0.$tag === "Ok" && __s0.$a.length === 1)) {
+    const rv = __s0.$a[0];
+    const __s1 = __ox.tryCall(() => __ox.builtins["schema.list"](rv, decode_test_item));
+    if ((__s1 && __s1.$tag === "Ok" && __s1.$a.length === 1)) {
+      const xs = __s1.$a[0];
+      return xs;
+    }
+    if ((__s1 && __s1.$tag === "Err" && __s1.$a.length === 1)) {
+      return __ox.EMPTY;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "Err" && __s0.$a.length === 1)) {
+    return __ox.EMPTY;
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function run_into_model(m, code, keep_tab) {
+  const __v0 = m;
+  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 15))) __ox.assertFail("web/src/app.oxi:148:3: pattern match failed");
+  const theme_mode = __v0.$a[0];
+  const ex_id = __v0.$a[1];
+  const _c = __v0.$a[2];
+  const tab = __v0.$a[3];
+  const wasm_label = __v0.$a[4];
+  const wasm_ready = __v0.$a[5];
+  const _o = __v0.$a[6];
+  const _d = __v0.$a[7];
+  const js_src = __v0.$a[8];
+  const _diags_raw = __v0.$a[9];
+  const _plain = __v0.$a[10];
+  const _timing = __v0.$a[11];
+  const session_meta = __v0.$a[12];
+  const wasm_state = __v0.$a[13];
+  const copied = __v0.$a[14];
+  const __v1 = __ox.npmCall(host, "wasm_run", [code], false, false);
+  const raw = __v1;
+  const __s2 = __ox.builtins["json.parse"](raw);
+  if ((__s2 && __s2.$tag === "None" && __s2.$a.length === 0)) {
+    return m;
+  }
+  if ((__s2 && __s2.$tag === "Some" && __s2.$a.length === 1)) {
+    const jv = __s2.$a[0];
+    const __v3 = opt_bool_field(jv, "ok");
+    const ok = __v3;
+    const __v4 = opt_str_field(jv, "stdout", "");
+    const stdout = __v4;
+    const __v5 = opt_str_field(jv, "stderr", "");
+    const stderr = __v5;
+    const __v6 = opt_str_field(jv, "errorKind", "");
+    const err_kind = __v6;
+    const __v7 = opt_str_field(jv, "error", "");
+    const err_msg = __v7;
+    const __v8 = format_ms(opt_float_field(jv, "elapsedMs"));
+    const timing = __v8;
+    const __v9 = decode_diags_field(jv);
+    const diags = __v9;
+    const __v10 = __ox.builtins["list.len"](diags);
+    const diag_count = __v10;
+    const __v13 = (() => {
+    const __s11 = ok;
+    if ((__s11 === true)) {
+      return __ox.variant("OutOk", [stdout, stderr]);
+    }
+    if ((__s11 === false)) {
+      return (() => {
+    const __s12 = (diag_count > 0);
+    if ((__s12 === true)) {
+      return __ox.variant("OutCheckFail", [diag_count]);
+    }
+    if ((__s12 === false)) {
+      return __ox.variant("OutFail", [err_kind, err_msg, stdout, stderr]);
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    const next_out = __v13;
+    const __v16 = (() => {
+    const __s14 = keep_tab;
+    if ((__s14 === true)) {
+      return tab;
+    }
+    if ((__s14 === false)) {
+      return (() => {
+    const __s15 = (diag_count > 0);
+    if ((__s15 === true)) {
+      return "diagnostics";
+    }
+    if ((__s15 === false)) {
+      return "output";
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    const next_tab = __v16;
+    const __v18 = (() => {
+    const __s17 = __ox.eq(next_tab, "js");
+    if ((__s17 === true)) {
+      return build_js_source(code);
+    }
+    if ((__s17 === false)) {
+      return js_src;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    const next_js = __v18;
+    const __v21 = (() => {
+    const __s19 = ok;
+    if ((__s19 === true)) {
+      return (stdout + stderr);
+    }
+    if ((__s19 === false)) {
+      return (() => {
+    const __s20 = (diag_count > 0);
+    if ((__s20 === true)) {
+      return format_diags_plain(diags, "");
+    }
+    if ((__s20 === false)) {
+      return ((stdout + stderr) + ("\ncause[" + __ox.fmt(err_kind) + "]: " + __ox.fmt(err_msg)));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    const plain = __v21;
+    return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, diags, next_js, raw, plain, timing, session_meta, wasm_state, copied]);
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function build_js_source(code) {
+  const __s0 = __ox.builtins["json.parse"](__ox.npmCall(host, "wasm_build_js", [code], false, false));
+  if ((__s0 && __s0.$tag === "Some" && __s0.$a.length === 1)) {
+    const jv = __s0.$a[0];
+    const __s1 = opt_bool_field(jv, "ok");
+    if ((__s1 === true)) {
+      return opt_str_field(jv, "code", "");
+    }
+    if ((__s1 === false)) {
+      return "";
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s0 && __s0.$tag === "None" && __s0.$a.length === 0)) {
+    return "";
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function format_diags_plain(__a0, __a1) {
+  let diags = __a0;
+  let acc = __a1;
+  __tco: while (true) {
+    const __s0 = diags;
+    if ((__s0 && __s0.$list === 0)) {
+      return acc;
+    }
+    if ((__s0 && __s0.$list === 1)) {
+      const d = __s0.h;
+      const rest = __s0.t;
+      const __v1 = d;
+      if (!((__v1 && __v1.$tag === "DiagItem" && __v1.$a.length === 6))) __ox.assertFail("web/src/app.oxi:205:7: pattern match failed");
+      const code = __v1.$a[0];
+      const msg = __v1.$a[1];
+      const file = __v1.$a[2];
+      const line = __v1.$a[3];
+      const col = __v1.$a[4];
+      const _hint = __v1.$a[5];
+      const __v2 = ("error[" + __ox.fmt(code) + "] " + __ox.fmt(msg) + " (" + __ox.fmt(file) + ":" + __ox.fmt(line) + ":" + __ox.fmt(col) + ")");
+      const entry = __v2;
+      const __v4 = (() => {
+    const __s3 = __ox.eq(acc, "");
+    if ((__s3 === true)) {
+      return entry;
+    }
+    if ((__s3 === false)) {
+      return (__ox.fmt(acc) + "\n" + __ox.fmt(entry));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const next_acc = __v4;
+      const __n5 = rest;
+      const __n6 = next_acc;
+      diags = __n5;
+      acc = __n6;
+      continue __tco;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function format_tests_plain(__a0, __a1) {
+  let items = __a0;
+  let acc = __a1;
+  __tco: while (true) {
+    const __s0 = items;
+    if ((__s0 && __s0.$list === 0)) {
+      return acc;
+    }
+    if ((__s0 && __s0.$list === 1)) {
+      const t = __s0.h;
+      const rest = __s0.t;
+      const __v1 = t;
+      if (!((__v1 && __v1.$tag === "TestItem" && __v1.$a.length === 4))) __ox.assertFail("web/src/app.oxi:220:7: pattern match failed");
+      const name = __v1.$a[0];
+      const _line = __v1.$a[1];
+      const ok = __v1.$a[2];
+      const err = __v1.$a[3];
+      const __v3 = (() => {
+    const __s2 = ok;
+    if ((__s2 === true)) {
+      return ("PASS " + __ox.fmt(name));
+    }
+    if ((__s2 === false)) {
+      return ("FAIL " + __ox.fmt(name) + " — " + __ox.fmt(err));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const row = __v3;
+      const __v5 = (() => {
+    const __s4 = __ox.eq(acc, "");
+    if ((__s4 === true)) {
+      return row;
+    }
+    if ((__s4 === false)) {
+      return (__ox.fmt(acc) + "\n" + __ox.fmt(row));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const next_acc = __v5;
+      const __n6 = rest;
+      const __n7 = next_acc;
+      items = __n6;
+      acc = __n7;
+      continue __tco;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function has_error_line(__a0, __a1) {
+  let diags = __a0;
+  let target = __a1;
+  __tco: while (true) {
+    const __s0 = diags;
+    if ((__s0 && __s0.$list === 0)) {
+      return false;
+    }
+    if ((__s0 && __s0.$list === 1)) {
+      const d = __s0.h;
+      const rest = __s0.t;
+      const __v1 = d;
+      if (!((__v1 && __v1.$tag === "DiagItem" && __v1.$a.length === 6))) __ox.assertFail("web/src/app.oxi:238:7: pattern match failed");
+      const _c = __v1.$a[0];
+      const _m = __v1.$a[1];
+      const _f = __v1.$a[2];
+      const line = __v1.$a[3];
+      const _col = __v1.$a[4];
+      const _h = __v1.$a[5];
+      const __s2 = __ox.eq(line, target);
+      if ((__s2 === true)) {
+        return true;
+      }
+      if ((__s2 === false)) {
+        const __n3 = rest;
+        const __n4 = target;
+        diags = __n3;
+        target = __n4;
+        continue __tco;
+      }
+      return __ox.assertFail("non-exhaustive case");
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function build_gutter(__a0, __a1, __a2, __a3) {
+  let idx = __a0;
+  let total = __a1;
+  let diags = __a2;
+  let acc = __a3;
+  __tco: while (true) {
+    const __s0 = (idx > total);
+    if ((__s0 === true)) {
+      return __ox.builtins["list.reverse"](acc);
+    }
+    if ((__s0 === false)) {
+      const __v2 = (() => {
+    const __s1 = has_error_line(diags, idx);
+    if ((__s1 === true)) {
+      return __ox.npmCall(host, "cls", ["gutter_err"], false, false);
+    }
+    if ((__s1 === false)) {
+      return __ox.npmCall(host, "cls", ["gutter_line"], false, false);
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const cls_name = __v2;
+      const __v3 = __ox.h("div", [["class", cls_name]], __ox.listFromArray([__ox.fmt(idx)]));
+      const node = __v3;
+      const __n4 = (idx + 1);
+      const __n5 = total;
+      const __n6 = diags;
+      const __n7 = __ox.cons(node, acc);
+      idx = __n4;
+      total = __n5;
+      diags = __n6;
+      acc = __n7;
+      continue __tco;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function build_options(__a0, __a1, __a2) {
+  let idx = __a0;
+  let count = __a1;
+  let acc = __a2;
+  __tco: while (true) {
+    const __s0 = (idx >= count);
+    if ((__s0 === true)) {
+      return __ox.builtins["list.reverse"](acc);
+    }
+    if ((__s0 === false)) {
+      const __v1 = __ox.npmCall(host, "example_id", [idx], false, false);
+      const id = __v1;
+      const __v2 = __ox.npmCall(host, "example_label", [idx], false, false);
+      const label = __v2;
+      const __v3 = __ox.npmCall(host, "example_desc", [idx], false, false);
+      const desc = __v3;
+      const __v4 = __ox.h("option", [["value", id], ["title", desc]], __ox.listFromArray([label]));
+      const opt = __v4;
+      const __n5 = (idx + 1);
+      const __n6 = count;
+      const __n7 = __ox.cons(opt, acc);
+      idx = __n5;
+      count = __n6;
+      acc = __n7;
+      continue __tco;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function build_diag_cards(__a0, __a1) {
+  let diags = __a0;
+  let acc = __a1;
+  __tco: while (true) {
+    const __s0 = diags;
+    if ((__s0 && __s0.$list === 0)) {
+      return __ox.builtins["list.reverse"](acc);
+    }
+    if ((__s0 && __s0.$list === 1)) {
+      const d = __s0.h;
+      const rest = __s0.t;
+      const __v1 = d;
+      if (!((__v1 && __v1.$tag === "DiagItem" && __v1.$a.length === 6))) __ox.assertFail("web/src/app.oxi:278:7: pattern match failed");
+      const code = __v1.$a[0];
+      const msg = __v1.$a[1];
+      const file = __v1.$a[2];
+      const line = __v1.$a[3];
+      const col = __v1.$a[4];
+      const hint = __v1.$a[5];
+      const __v3 = (() => {
+    const __s2 = __ox.eq(hint, "");
+    if ((__s2 === true)) {
+      return __ox.builtins["ui.none"]();
+    }
+    if ((__s2 === false)) {
+      return __ox.h("div", [["class", __ox.npmCall(host, "cls", ["diag_hint"], false, false)]], __ox.listFromArray([("hint: " + __ox.fmt(hint))]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const hint_view = __v3;
+      const __v4 = __ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["diag_card"], false, false)], ["on_click", ((_ev) => {
+    return __ox.npmCall(host, "jump_to_line_col", [line, col], false, false);
+  })]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["diag_header"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["badge_error"], false, false)]], __ox.listFromArray([code])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray([(__ox.fmt(file) + ":" + __ox.fmt(line) + ":" + __ox.fmt(col))]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["alert_title"], false, false)]], __ox.listFromArray([msg])), hint_view]));
+      const card = __v4;
+      const __n5 = rest;
+      const __n6 = __ox.cons(card, acc);
+      diags = __n5;
+      acc = __n6;
+      continue __tco;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function build_test_rows(__a0, __a1) {
+  let items = __a0;
+  let acc = __a1;
+  __tco: while (true) {
+    const __s0 = items;
+    if ((__s0 && __s0.$list === 0)) {
+      return __ox.builtins["list.reverse"](acc);
+    }
+    if ((__s0 && __s0.$list === 1)) {
+      const t = __s0.h;
+      const rest = __s0.t;
+      const __v1 = t;
+      if (!((__v1 && __v1.$tag === "TestItem" && __v1.$a.length === 4))) __ox.assertFail("web/src/app.oxi:302:7: pattern match failed");
+      const name = __v1.$a[0];
+      const line = __v1.$a[1];
+      const ok = __v1.$a[2];
+      const err = __v1.$a[3];
+      const __v3 = (() => {
+    const __s2 = ok;
+    if ((__s2 === true)) {
+      return __ox.h("div", [["class", __ox.npmCall(host, "cls", ["test_row"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["ok_text"], false, false)]], __ox.listFromArray(["PASS"])), __ox.h("span", [], __ox.listFromArray([name])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray([(" :" + __ox.fmt(line))]))]));
+    }
+    if ((__s2 === false)) {
+      return __ox.h("div", [], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["test_row"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["err_text"], false, false)]], __ox.listFromArray(["FAIL"])), __ox.h("span", [], __ox.listFromArray([name])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray([(" :" + __ox.fmt(line))]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["test_err_detail"], false, false)]], __ox.listFromArray([err]))]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const row = __v3;
+      const __n4 = rest;
+      const __n5 = __ox.cons(row, acc);
+      items = __n4;
+      acc = __n5;
+      continue __tco;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function render_output_panel(ov) {
+  const __s0 = ov;
+  if ((__s0 && __s0.$tag === "OutIdle" && __s0.$a.length === 1)) {
+    const msg = __s0.$a[0];
+    return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray([msg]));
+  }
+  if ((__s0 && __s0.$tag === "OutOk" && __s0.$a.length === 2)) {
+    const stdout = __s0.$a[0];
+    const stderr = __s0.$a[1];
+    const __v3 = (() => {
+    const __s1 = (__ox.eq(stdout, "") && __ox.eq(stderr, ""));
+    if ((__s1 === true)) {
+      return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray(["(no output)"]));
+    }
+    if ((__s1 === false)) {
+      return __ox.h("#fragment", [], __ox.listFromArray([__ox.h("span", [], __ox.listFromArray([stdout])), (() => {
+    const __s2 = __ox.eq(stderr, "");
+    if ((__s2 === true)) {
+      return __ox.builtins["ui.none"]();
+    }
+    if ((__s2 === false)) {
+      return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["err_text"], false, false)]], __ox.listFromArray([stderr]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })()]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    const body = __v3;
+    return __ox.h("#fragment", [], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["status_ok"], false, false)]], __ox.listFromArray(["● exit 0\n"])), body]));
+  }
+  if ((__s0 && __s0.$tag === "OutFail" && __s0.$a.length === 4)) {
+    const kind = __s0.$a[0];
+    const msg_1 = __s0.$a[1];
+    const stdout_1 = __s0.$a[2];
+    const stderr_1 = __s0.$a[3];
+    return __ox.h("#fragment", [], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["status_err"], false, false)]], __ox.listFromArray([("● cause[" + __ox.fmt(kind) + "]\n")])), (() => {
+    const __s4 = __ox.eq(stdout_1, "");
+    if ((__s4 === true)) {
+      return __ox.builtins["ui.none"]();
+    }
+    if ((__s4 === false)) {
+      return __ox.h("span", [], __ox.listFromArray([stdout_1]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })(), (() => {
+    const __s5 = __ox.eq(stderr_1, "");
+    if ((__s5 === true)) {
+      return __ox.builtins["ui.none"]();
+    }
+    if ((__s5 === false)) {
+      return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["err_text"], false, false)]], __ox.listFromArray([stderr_1]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })(), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["err_text"], false, false)]], __ox.listFromArray([("cause[" + __ox.fmt(kind) + "]: " + __ox.fmt(msg_1) + "\n")]))]));
+  }
+  if ((__s0 && __s0.$tag === "OutCheckOk" && __s0.$a.length === 0)) {
+    return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["ok_text"], false, false)]], __ox.listFromArray(["ok: checked 1 file (0 errors)"]));
+  }
+  if ((__s0 && __s0.$tag === "OutCheckFail" && __s0.$a.length === 1)) {
+    const n = __s0.$a[0];
+    return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["err_text"], false, false)]], __ox.listFromArray([("Check failed (" + __ox.fmt(n) + " error(s)). See Diagnostics tab.")]));
+  }
+  if ((__s0 && __s0.$tag === "OutNoTests" && __s0.$a.length === 0)) {
+    return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray(["No top-level test \"...\" blocks found."]));
+  }
+  if ((__s0 && __s0.$tag === "OutTests" && __s0.$a.length === 3)) {
+    const passed = __s0.$a[0];
+    const failed = __s0.$a[1];
+    const items = __s0.$a[2];
+    const __v7 = (() => {
+    const __s6 = __ox.eq(failed, 0);
+    if ((__s6 === true)) {
+      return __ox.npmCall(host, "cls", ["test_summary_ok"], false, false);
+    }
+    if ((__s6 === false)) {
+      return __ox.npmCall(host, "cls", ["test_summary_err"], false, false);
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    const sum_cls = __v7;
+    return __ox.h("#fragment", [], __ox.listFromArray([...__ox.listToArray(build_test_rows(items, __ox.EMPTY)), __ox.h("div", [["class", sum_cls]], __ox.listFromArray([(__ox.fmt(passed) + " passed, " + __ox.fmt(failed) + " failed")]))]));
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function leading_spaces(__a0, __a1, __a2) {
+  let s = __a0;
+  let idx = __a1;
+  let acc = __a2;
+  __tco: while (true) {
+    const __v0 = __ox.builtins["string.slice"](s, idx, 1);
+    const ch = __v0;
+    const __s1 = __ox.eq(ch, " ");
+    if ((__s1 === true)) {
+      const __n2 = s;
+      const __n3 = (idx + 1);
+      const __n4 = (acc + " ");
+      s = __n2;
+      idx = __n3;
+      acc = __n4;
+      continue __tco;
+    }
+    if ((__s1 === false)) {
+      return acc;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function find_line_start(__a0, __a1, __a2, __a3) {
+  let s = __a0;
+  let pos = __a1;
+  let idx = __a2;
+  let last_nl = __a3;
+  __tco: while (true) {
+    const __s0 = (idx >= pos);
+    if ((__s0 === true)) {
+      return last_nl;
+    }
+    if ((__s0 === false)) {
+      const __s1 = __ox.eq(__ox.builtins["string.slice"](s, idx, 1), "\n");
+      if ((__s1 === true)) {
+        const __n2 = s;
+        const __n3 = pos;
+        const __n4 = (idx + 1);
+        const __n5 = (idx + 1);
+        s = __n2;
+        pos = __n3;
+        idx = __n4;
+        last_nl = __n5;
+        continue __tco;
+      }
+      if ((__s1 === false)) {
+        const __n6 = s;
+        const __n7 = pos;
+        const __n8 = (idx + 1);
+        const __n9 = last_nl;
+        s = __n6;
+        pos = __n7;
+        idx = __n8;
+        last_nl = __n9;
+        continue __tco;
+      }
+      return __ox.assertFail("non-exhaustive case");
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+}
+
+function handle_editor_keydown(ev, code, send) {
+  const __v0 = (__ox.getProp(ev, "ctrl_key") || __ox.getProp(ev, "meta_key"));
+  const mod = __v0;
+  const __s1 = (mod && __ox.eq(__ox.getProp(ev, "key"), "Enter"));
+  if ((__s1 === true)) {
+    __ox.perform("Dom", "prevent_default", [ev]);
+    return send(__ox.variant("RunCode", []));
+  }
+  if ((__s1 === false)) {
+    const __s2 = ((mod && __ox.getProp(ev, "shift_key")) && ((__ox.eq(__ox.getProp(ev, "key"), "f") || __ox.eq(__ox.getProp(ev, "key"), "F"))));
+    if ((__s2 === true)) {
+      __ox.perform("Dom", "prevent_default", [ev]);
+      return send(__ox.variant("FormatCode", []));
+    }
+    if ((__s2 === false)) {
+      const __s3 = __ox.eq(__ox.getProp(ev, "key"), "Tab");
+      if ((__s3 === true)) {
+        __ox.perform("Dom", "prevent_default", [ev]);
+        const __v4 = __ox.builtins["float.round"](__ox.npmCall(host, "sel_start", [], false, false));
+        const start = __v4;
+        const __v5 = __ox.builtins["float.round"](__ox.npmCall(host, "sel_end", [], false, false));
+        const end = __v5;
+        const __v6 = __ox.builtins["string.len"](code);
+        const total = __v6;
+        const __s7 = __ox.getProp(ev, "shift_key");
+        if ((__s7 === true)) {
+          const __v8 = find_line_start(code, start, 0, 0);
+          const ls = __v8;
+          const __s9 = __ox.eq(__ox.builtins["string.slice"](code, ls, 2), "  ");
+          if ((__s9 === true)) {
+            const __v10 = (__ox.builtins["string.slice"](code, 0, ls) + __ox.builtins["string.slice"](code, (ls + 2), total));
+            const next_code = __v10;
+            const __v11 = __ox.builtins["int.max"](ls, (start - 2));
+            const ns = __v11;
+            const __v12 = __ox.builtins["int.max"](ls, (end - 2));
+            const ne = __v12;
+            __ox.npmCall(host, "set_editor_value_sel", [next_code, ns, ne], false, false);
+            return send(__ox.variant("EditCode", [next_code]));
+          }
+          if ((__s9 === false)) {
+            return null;
+          }
+          return __ox.assertFail("non-exhaustive case");
+        }
+        if ((__s7 === false)) {
+          const __v13 = ((__ox.builtins["string.slice"](code, 0, start) + "  ") + __ox.builtins["string.slice"](code, end, total));
+          const next_code_1 = __v13;
+          __ox.npmCall(host, "set_editor_value_sel", [next_code_1, (start + 2), (start + 2)], false, false);
+          return send(__ox.variant("EditCode", [next_code_1]));
+        }
+        return __ox.assertFail("non-exhaustive case");
+      }
+      if ((__s3 === false)) {
+        const __s14 = __ox.eq(__ox.getProp(ev, "key"), "Enter");
+        if ((__s14 === true)) {
+          const __v15 = __ox.builtins["float.round"](__ox.npmCall(host, "sel_start", [], false, false));
+          const start_1 = __v15;
+          const __v16 = __ox.builtins["float.round"](__ox.npmCall(host, "sel_end", [], false, false));
+          const end_1 = __v16;
+          const __v17 = __ox.builtins["string.len"](code);
+          const total_1 = __v17;
+          const __v18 = find_line_start(code, start_1, 0, 0);
+          const ls_1 = __v18;
+          const __v19 = __ox.builtins["string.slice"](code, ls_1, (start_1 - ls_1));
+          const cur_line = __v19;
+          const __v20 = leading_spaces(cur_line, 0, "");
+          const indent = __v20;
+          const __v22 = (() => {
+    const __s21 = __ox.builtins["string.ends_with"](__ox.builtins["string.trim"](cur_line), "{");
+    if ((__s21 === true)) {
+      return "  ";
+    }
+    if ((__s21 === false)) {
+      return "";
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+          const extra = __v22;
+          const __s23 = ((!__ox.eq(indent, "")) || (!__ox.eq(extra, "")));
+          if ((__s23 === true)) {
+            __ox.perform("Dom", "prevent_default", [ev]);
+            const __v24 = (("\n" + indent) + extra);
+            const ins = __v24;
+            const __v25 = ((__ox.builtins["string.slice"](code, 0, start_1) + ins) + __ox.builtins["string.slice"](code, end_1, total_1));
+            const next_code_2 = __v25;
+            const __v26 = (start_1 + __ox.builtins["string.len"](ins));
+            const np = __v26;
+            __ox.npmCall(host, "set_editor_value_sel", [next_code_2, np, np], false, false);
+            return send(__ox.variant("EditCode", [next_code_2]));
+          }
+          if ((__s23 === false)) {
+            return null;
+          }
+          return __ox.assertFail("non-exhaustive case");
+        }
+        if ((__s14 === false)) {
+          return null;
+        }
+        return __ox.assertFail("non-exhaustive case");
+      }
+      return __ox.assertFail("non-exhaustive case");
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
+
+function logo_icon() {
+  return __ox.h("svg", [["view_box", "0 0 24 24"], ["width", "20"], ["height", "20"], ["aria-hidden", "true"]], __ox.listFromArray([__ox.h("rect", [["x", "2"], ["y", "2"], ["width", "20"], ["height", "20"], ["rx", "5"], ["fill", "#f97316"], ["fill-opacity", "0.16"], ["stroke", "#f97316"], ["stroke-width", "1.6"]], __ox.listFromArray([])), __ox.h("path", [["d", "M7.5 8.5l4 3.5-4 3.5M13 15.5h3.5"], ["fill", "none"], ["stroke", "#fb923c"], ["stroke-width", "1.8"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __ox.listFromArray([]))]));
+}
+
+function chevron_icon() {
+  return __ox.h("svg", [["width", "14"], ["height", "14"], ["view_box", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __ox.listFromArray([__ox.h("path", [["d", "m6 9 6 6 6-6"]], __ox.listFromArray([]))]));
+}
+
+function theme_icon(mode) {
+  const __s0 = mode;
+  if ((__s0 === "dark")) {
+    return __ox.h("svg", [["width", "15"], ["height", "15"], ["view_box", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __ox.listFromArray([__ox.h("circle", [["cx", "12"], ["cy", "12"], ["r", "4"]], __ox.listFromArray([])), __ox.h("path", [["d", "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"]], __ox.listFromArray([]))]));
+  }
+  if (true) {
+    return __ox.h("svg", [["width", "15"], ["height", "15"], ["view_box", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]], __ox.listFromArray([__ox.h("path", [["d", "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"]], __ox.listFromArray([]))]));
+  }
+  return __ox.assertFail("non-exhaustive case");
+}
 
 export function load_theme() {
   const __s0 = __ox.perform("Storage", "get", ["oxide.theme.v1"]);
@@ -1093,175 +1956,186 @@ export function initial_model(theme_mode) {
   const __v0 = __ox.npmCall(host, "default_code", [], false, false);
   const code = __v0;
   __ox.npmCall(host, "set_code_ref", [code], false, false);
-  return __ox.variant("AppModel", [theme_mode, "hello", code, "output", "loading wasm…", false, "<span style=\"opacity:0.65\">Loading oxide.wasm…</span>", "[]", "<span style=\"opacity:0.65\">ES module output appears here.</span>", 0, "", "0 defs · 0 lets", "ok", false]);
+  return __ox.variant("AppModel", [theme_mode, "hello", code, "output", "loading wasm…", false, __ox.variant("OutIdle", ["Loading oxide.wasm…"]), __ox.EMPTY, "", "[]", "", "", "0 defs · 0 lets", "loading", false]);
 }
 
 export function update(m, msg) {
   const __v0 = m;
-  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 14))) __ox.assertFail("web/src/app.oxi:46:3: pattern match failed");
+  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 15))) __ox.assertFail("web/src/app.oxi:503:3: pattern match failed");
   const theme_mode = __v0.$a[0];
   const ex_id = __v0.$a[1];
   const code = __v0.$a[2];
   const tab = __v0.$a[3];
   const wasm_label = __v0.$a[4];
   const wasm_ready = __v0.$a[5];
-  const out_html = __v0.$a[6];
-  const diags_json = __v0.$a[7];
-  const js_html = __v0.$a[8];
-  const diag_count = __v0.$a[9];
-  const timing = __v0.$a[10];
-  const session_meta = __v0.$a[11];
-  const wasm_state = __v0.$a[12];
-  const copied = __v0.$a[13];
+  const out_view = __v0.$a[6];
+  const diags = __v0.$a[7];
+  const js_src = __v0.$a[8];
+  const diags_raw = __v0.$a[9];
+  const plain_out = __v0.$a[10];
+  const timing = __v0.$a[11];
+  const session_meta = __v0.$a[12];
+  const wasm_state = __v0.$a[13];
+  const copied = __v0.$a[14];
   const __s1 = msg;
   if ((__s1 && __s1.$tag === "WasmReady" && __s1.$a.length === 1)) {
     const label = __s1.$a[0];
-    const __v2 = __ox.npmCall(host, "exec_run", [code], false, false);
-    const r = __v2;
-    const __v3 = __ox.npmCall(host, "json_str", [r, "html", ""], false, false);
-    const next_out = __v3;
-    const __v4 = __ox.npmCall(host, "json_str", [r, "diags", "[]"], false, false);
-    const next_diags = __v4;
-    const __v5 = __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [r, "count"], false, false));
-    const next_count = __v5;
-    const __v6 = __ox.npmCall(host, "json_str", [r, "timing", ""], false, false);
-    const next_timing = __v6;
-    const __v8 = (() => {
-    const __s7 = __ox.npmCall(host, "json_bool", [r, "openDiag"], false, false);
-    if ((__s7 === true)) {
-      return "diagnostics";
-    }
-    if ((__s7 === false)) {
-      return "output";
-    }
-    return __ox.assertFail("non-exhaustive case");
-  })();
-    const next_tab = __v8;
-    return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab, label, true, next_out, next_diags, js_html, next_count, next_timing, session_meta, "ok", copied]);
+    const __v2 = __ox.variant("AppModel", [theme_mode, ex_id, code, tab, label, true, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, "ok", copied]);
+    const ready_m = __v2;
+    return run_into_model(ready_m, code, false);
   }
   if ((__s1 && __s1.$tag === "WasmFailed" && __s1.$a.length === 1)) {
     const err = __s1.$a[0];
-    return __ox.variant("AppModel", [theme_mode, ex_id, code, "output", "wasm failed", false, ("Failed to load oxide.wasm: " + __ox.fmt(err)), "[]", js_html, 0, "", session_meta, "err", copied]);
+    return __ox.variant("AppModel", [theme_mode, ex_id, code, "output", "wasm failed", false, __ox.variant("OutFail", ["load", err, "", ""]), __ox.EMPTY, js_src, "[]", err, "", session_meta, "err", copied]);
   }
   if ((__s1 && __s1.$tag === "SessionUpdated" && __s1.$a.length === 1)) {
     const meta = __s1.$a[0];
-    return __ox.variant("AppModel", [theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, meta, wasm_state, copied]);
+    return __ox.variant("AppModel", [theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, meta, wasm_state, copied]);
   }
   if ((__s1 && __s1.$tag === "SelectExample" && __s1.$a.length === 1)) {
     const next_ex = __s1.$a[0];
-    const __v9 = __ox.npmCall(host, "example_code", [next_ex], false, false);
-    const next_code = __v9;
+    const __v3 = __ox.npmCall(host, "example_code", [next_ex], false, false);
+    const next_code = __v3;
     __ox.npmCall(host, "set_code_ref", [next_code], false, false);
-    const __s10 = wasm_ready;
-    if ((__s10 === true)) {
-      const __v11 = __ox.npmCall(host, "exec_run", [next_code], false, false);
-      const r_1 = __v11;
-      const __v12 = __ox.npmCall(host, "json_str", [r_1, "html", ""], false, false);
-      const next_out_1 = __v12;
-      const __v13 = __ox.npmCall(host, "json_str", [r_1, "diags", "[]"], false, false);
-      const next_diags_1 = __v13;
-      const __v14 = __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [r_1, "count"], false, false));
-      const next_count_1 = __v14;
-      const __v15 = __ox.npmCall(host, "json_str", [r_1, "timing", ""], false, false);
-      const next_timing_1 = __v15;
-      const __v17 = (() => {
-    const __s16 = __ox.eq(tab, "js");
-    if ((__s16 === true)) {
-      return __ox.npmCall(host, "json_str", [__ox.npmCall(host, "exec_build_js", [next_code], false, false), "html", js_html], false, false);
+    const __v4 = __ox.variant("AppModel", [theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_view, __ox.EMPTY, js_src, "[]", plain_out, timing, session_meta, wasm_state, copied]);
+    const base = __v4;
+    const __s5 = wasm_ready;
+    if ((__s5 === true)) {
+      return run_into_model(base, next_code, true);
     }
-    if ((__s16 === false)) {
-      return js_html;
-    }
-    return __ox.assertFail("non-exhaustive case");
-  })();
-      const next_js = __v17;
-      return __ox.variant("AppModel", [theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, next_out_1, next_diags_1, next_js, next_count_1, next_timing_1, session_meta, wasm_state, copied]);
-    }
-    if ((__s10 === false)) {
-      return __ox.variant("AppModel", [theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_html, "[]", js_html, 0, timing, session_meta, wasm_state, copied]);
+    if ((__s5 === false)) {
+      return base;
     }
     return __ox.assertFail("non-exhaustive case");
   }
   if ((__s1 && __s1.$tag === "EditCode" && __s1.$a.length === 1)) {
     const next_code_1 = __s1.$a[0];
     __ox.npmCall(host, "set_code_ref", [next_code_1], false, false);
-    const __s18 = (__ox.eq(tab, "js") && wasm_ready);
-    if ((__s18 === true)) {
-      const __v19 = __ox.npmCall(host, "exec_build_js", [next_code_1], false, false);
-      const jr = __v19;
-      return __ox.variant("AppModel", [theme_mode, ex_id, next_code_1, tab, wasm_label, wasm_ready, out_html, __ox.npmCall(host, "json_str", [jr, "diags", diags_json], false, false), __ox.npmCall(host, "json_str", [jr, "html", js_html], false, false), __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [jr, "count"], false, false)), timing, session_meta, wasm_state, copied]);
+    const __s6 = (__ox.eq(tab, "js") && wasm_ready);
+    if ((__s6 === true)) {
+      const __v7 = __ox.npmCall(host, "wasm_build_js", [next_code_1], false, false);
+      const raw = __v7;
+      const __s8 = __ox.builtins["json.parse"](raw);
+      if ((__s8 && __s8.$tag === "Some" && __s8.$a.length === 1)) {
+        const jv = __s8.$a[0];
+        return __ox.variant("AppModel", [theme_mode, ex_id, next_code_1, tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied]);
+      }
+      if ((__s8 && __s8.$tag === "None" && __s8.$a.length === 0)) {
+        return m;
+      }
+      return __ox.assertFail("non-exhaustive case");
     }
-    if ((__s18 === false)) {
-      return __ox.variant("AppModel", [theme_mode, ex_id, next_code_1, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied]);
+    if ((__s6 === false)) {
+      return __ox.variant("AppModel", [theme_mode, ex_id, next_code_1, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied]);
     }
     return __ox.assertFail("non-exhaustive case");
   }
   if ((__s1 && __s1.$tag === "RunCode" && __s1.$a.length === 0)) {
+    const __s9 = wasm_ready;
+    if ((__s9 === false)) {
+      return m;
+    }
+    if ((__s9 === true)) {
+      return run_into_model(m, code, false);
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s1 && __s1.$tag === "CheckCode" && __s1.$a.length === 0)) {
+    const __s10 = wasm_ready;
+    if ((__s10 === false)) {
+      return m;
+    }
+    if ((__s10 === true)) {
+      const __v11 = __ox.npmCall(host, "wasm_check", [code], false, false);
+      const raw_1 = __v11;
+      const __v12 = decode_diags(raw_1);
+      const next_diags = __v12;
+      const __v13 = __ox.builtins["list.len"](next_diags);
+      const n = __v13;
+      const __v15 = (() => {
+    const __s14 = __ox.eq(n, 0);
+    if ((__s14 === true)) {
+      return __ox.variant("OutCheckOk", []);
+    }
+    if ((__s14 === false)) {
+      return __ox.variant("OutCheckFail", [n]);
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const next_out = __v15;
+      const __v17 = (() => {
+    const __s16 = __ox.eq(n, 0);
+    if ((__s16 === true)) {
+      return "output";
+    }
+    if ((__s16 === false)) {
+      return "diagnostics";
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const next_tab = __v17;
+      const __v19 = (() => {
+    const __s18 = __ox.eq(n, 0);
+    if ((__s18 === true)) {
+      return "ok: checked 1 file (0 errors)";
+    }
+    if ((__s18 === false)) {
+      return format_diags_plain(next_diags, "");
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+      const plain = __v19;
+      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, next_diags, js_src, raw_1, plain, "", session_meta, wasm_state, copied]);
+    }
+    return __ox.assertFail("non-exhaustive case");
+  }
+  if ((__s1 && __s1.$tag === "TestCode" && __s1.$a.length === 0)) {
     const __s20 = wasm_ready;
     if ((__s20 === false)) {
       return m;
     }
     if ((__s20 === true)) {
-      const __v21 = __ox.npmCall(host, "exec_run", [code], false, false);
-      const r_2 = __v21;
-      const __v23 = (() => {
-    const __s22 = __ox.npmCall(host, "json_bool", [r_2, "openDiag"], false, false);
-    if ((__s22 === true)) {
-      return "diagnostics";
+      const __v21 = __ox.npmCall(host, "wasm_test", [code], false, false);
+      const raw_2 = __v21;
+      const __s22 = __ox.builtins["json.parse"](raw_2);
+      if ((__s22 && __s22.$tag === "None" && __s22.$a.length === 0)) {
+        return m;
+      }
+      if ((__s22 && __s22.$tag === "Some" && __s22.$a.length === 1)) {
+        const jv_1 = __s22.$a[0];
+        const __v23 = decode_diags_field(jv_1);
+        const next_diags_1 = __v23;
+        const __v24 = format_ms(opt_float_field(jv_1, "elapsedMs"));
+        const timing_s = __v24;
+        const __s25 = (__ox.builtins["list.len"](next_diags_1) > 0);
+        if ((__s25 === true)) {
+          return __ox.variant("AppModel", [theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, __ox.variant("OutCheckFail", [__ox.builtins["list.len"](next_diags_1)]), next_diags_1, js_src, raw_2, format_diags_plain(next_diags_1, ""), timing_s, session_meta, wasm_state, copied]);
+        }
+        if ((__s25 === false)) {
+          const __v26 = decode_tests_field(jv_1);
+          const items = __v26;
+          const __v27 = opt_int_field(jv_1, "passed");
+          const passed = __v27;
+          const __v28 = opt_int_field(jv_1, "failed");
+          const failed = __v28;
+          const __v30 = (() => {
+    const __s29 = __ox.eq(__ox.builtins["list.len"](items), 0);
+    if ((__s29 === true)) {
+      return __ox.variant("OutNoTests", []);
     }
-    if ((__s22 === false)) {
-      return "output";
-    }
-    return __ox.assertFail("non-exhaustive case");
-  })();
-      const next_tab_1 = __v23;
-      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_1, wasm_label, wasm_ready, __ox.npmCall(host, "json_str", [r_2, "html", ""], false, false), __ox.npmCall(host, "json_str", [r_2, "diags", "[]"], false, false), js_html, __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [r_2, "count"], false, false)), __ox.npmCall(host, "json_str", [r_2, "timing", ""], false, false), session_meta, wasm_state, copied]);
-    }
-    return __ox.assertFail("non-exhaustive case");
-  }
-  if ((__s1 && __s1.$tag === "CheckCode" && __s1.$a.length === 0)) {
-    const __s24 = wasm_ready;
-    if ((__s24 === false)) {
-      return m;
-    }
-    if ((__s24 === true)) {
-      const __v25 = __ox.npmCall(host, "exec_check", [code], false, false);
-      const r_3 = __v25;
-      const __v27 = (() => {
-    const __s26 = __ox.npmCall(host, "json_bool", [r_3, "openDiag"], false, false);
-    if ((__s26 === true)) {
-      return "diagnostics";
-    }
-    if ((__s26 === false)) {
-      return "output";
+    if ((__s29 === false)) {
+      return __ox.variant("OutTests", [passed, failed, items]);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-      const next_tab_2 = __v27;
-      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_2, wasm_label, wasm_ready, __ox.npmCall(host, "json_str", [r_3, "html", ""], false, false), __ox.npmCall(host, "json_str", [r_3, "diags", "[]"], false, false), js_html, __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [r_3, "count"], false, false)), __ox.npmCall(host, "json_str", [r_3, "timing", ""], false, false), session_meta, wasm_state, copied]);
-    }
-    return __ox.assertFail("non-exhaustive case");
-  }
-  if ((__s1 && __s1.$tag === "TestCode" && __s1.$a.length === 0)) {
-    const __s28 = wasm_ready;
-    if ((__s28 === false)) {
-      return m;
-    }
-    if ((__s28 === true)) {
-      const __v29 = __ox.npmCall(host, "exec_test", [code], false, false);
-      const r_4 = __v29;
-      const __v31 = (() => {
-    const __s30 = __ox.npmCall(host, "json_bool", [r_4, "openDiag"], false, false);
-    if ((__s30 === true)) {
-      return "diagnostics";
-    }
-    if ((__s30 === false)) {
-      return "output";
-    }
-    return __ox.assertFail("non-exhaustive case");
-  })();
-      const next_tab_3 = __v31;
-      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_3, wasm_label, wasm_ready, __ox.npmCall(host, "json_str", [r_4, "html", ""], false, false), __ox.npmCall(host, "json_str", [r_4, "diags", "[]"], false, false), js_html, __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [r_4, "count"], false, false)), __ox.npmCall(host, "json_str", [r_4, "timing", ""], false, false), session_meta, wasm_state, copied]);
+          const next_out_1 = __v30;
+          const __v31 = (__ox.fmt(format_tests_plain(items, "")) + "\n" + __ox.fmt(passed) + " passed, " + __ox.fmt(failed) + " failed");
+          const plain_1 = __v31;
+          return __ox.variant("AppModel", [theme_mode, ex_id, code, "output", wasm_label, wasm_ready, next_out_1, __ox.EMPTY, js_src, raw_2, plain_1, timing_s, session_meta, wasm_state, copied]);
+        }
+        return __ox.assertFail("non-exhaustive case");
+      }
+      return __ox.assertFail("non-exhaustive case");
     }
     return __ox.assertFail("non-exhaustive case");
   }
@@ -1271,39 +2145,57 @@ export function update(m, msg) {
       return m;
     }
     if ((__s32 === true)) {
-      const __v33 = __ox.npmCall(host, "exec_fmt", [code], false, false);
-      const r_5 = __v33;
-      const __s34 = __ox.npmCall(host, "json_bool", [r_5, "ok"], false, false);
-      if ((__s34 === true)) {
-        const __v35 = __ox.npmCall(host, "json_str", [r_5, "code", code], false, false);
-        const formatted = __v35;
-        __ox.npmCall(host, "set_code_ref", [formatted], false, false);
-        return __ox.variant("AppModel", [theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_html, "[]", js_html, 0, timing, session_meta, wasm_state, copied]);
+      const __v33 = __ox.npmCall(host, "wasm_fmt", [code], false, false);
+      const raw_3 = __v33;
+      const __s34 = __ox.builtins["json.parse"](raw_3);
+      if ((__s34 && __s34.$tag === "None" && __s34.$a.length === 0)) {
+        return m;
       }
-      if ((__s34 === false)) {
-        return __ox.variant("AppModel", [theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, out_html, __ox.npmCall(host, "json_str", [r_5, "diags", "[]"], false, false), js_html, __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [r_5, "count"], false, false)), timing, session_meta, wasm_state, copied]);
+      if ((__s34 && __s34.$tag === "Some" && __s34.$a.length === 1)) {
+        const jv_2 = __s34.$a[0];
+        const __s35 = opt_bool_field(jv_2, "ok");
+        if ((__s35 === true)) {
+          const __v36 = opt_str_field(jv_2, "code", code);
+          const formatted = __v36;
+          __ox.npmCall(host, "set_code_ref", [formatted], false, false);
+          return __ox.variant("AppModel", [theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_view, __ox.EMPTY, js_src, "[]", plain_out, timing, session_meta, wasm_state, copied]);
+        }
+        if ((__s35 === false)) {
+          const __v37 = decode_diags_field(jv_2);
+          const next_diags_2 = __v37;
+          return __ox.variant("AppModel", [theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, __ox.variant("OutCheckFail", [__ox.builtins["list.len"](next_diags_2)]), next_diags_2, js_src, raw_3, format_diags_plain(next_diags_2, ""), timing, session_meta, wasm_state, copied]);
+        }
+        return __ox.assertFail("non-exhaustive case");
       }
       return __ox.assertFail("non-exhaustive case");
     }
     return __ox.assertFail("non-exhaustive case");
   }
   if ((__s1 && __s1.$tag === "SetTab" && __s1.$a.length === 1)) {
-    const next_tab_4 = __s1.$a[0];
-    const __s36 = (__ox.eq(next_tab_4, "js") && wasm_ready);
-    if ((__s36 === true)) {
-      const __v37 = __ox.npmCall(host, "exec_build_js", [code], false, false);
-      const jr_1 = __v37;
-      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_4, wasm_label, wasm_ready, out_html, __ox.npmCall(host, "json_str", [jr_1, "diags", diags_json], false, false), __ox.npmCall(host, "json_str", [jr_1, "html", js_html], false, false), __ox.builtins["float.round"](__ox.npmCall(host, "json_num", [jr_1, "count"], false, false)), timing, session_meta, wasm_state, copied]);
+    const next_tab_1 = __s1.$a[0];
+    const __s38 = (__ox.eq(next_tab_1, "js") && wasm_ready);
+    if ((__s38 === true)) {
+      const __v39 = __ox.npmCall(host, "wasm_build_js", [code], false, false);
+      const raw_4 = __v39;
+      const __s40 = __ox.builtins["json.parse"](raw_4);
+      if ((__s40 && __s40.$tag === "Some" && __s40.$a.length === 1)) {
+        const jv_3 = __s40.$a[0];
+        return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_1, wasm_label, wasm_ready, out_view, decode_diags_field(jv_3), opt_str_field(jv_3, "code", ""), raw_4, plain_out, timing, session_meta, wasm_state, copied]);
+      }
+      if ((__s40 && __s40.$tag === "None" && __s40.$a.length === 0)) {
+        return m;
+      }
+      return __ox.assertFail("non-exhaustive case");
     }
-    if ((__s36 === false)) {
-      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_4, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied]);
+    if ((__s38 === false)) {
+      return __ox.variant("AppModel", [theme_mode, ex_id, code, next_tab_1, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied]);
     }
     return __ox.assertFail("non-exhaustive case");
   }
   if ((__s1 && __s1.$tag === "ToggleTheme" && __s1.$a.length === 0)) {
-    const __v39 = (() => {
-    const __s38 = theme_mode;
-    if ((__s38 === "dark")) {
+    const __v42 = (() => {
+    const __s41 = theme_mode;
+    if ((__s41 === "dark")) {
       return "light";
     }
     if (true) {
@@ -1311,16 +2203,16 @@ export function update(m, msg) {
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-    const next_mode = __v39;
+    const next_mode = __v42;
     __ox.perform("Storage", "set", ["oxide.theme.v1", next_mode]);
     __ox.npmCall(host, "repl_set_theme", [next_mode], false, false);
-    return __ox.variant("AppModel", [next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied]);
+    return __ox.variant("AppModel", [next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied]);
   }
   if ((__s1 && __s1.$tag === "CopyResult" && __s1.$a.length === 0)) {
-    return __ox.variant("AppModel", [theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, true]);
+    return __ox.variant("AppModel", [theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, true]);
   }
   if ((__s1 && __s1.$tag === "ResetCopyLabel" && __s1.$a.length === 0)) {
-    return __ox.variant("AppModel", [theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, false]);
+    return __ox.variant("AppModel", [theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, false]);
   }
   if ((__s1 && __s1.$tag === "ReplCmd" && __s1.$a.length === 1)) {
     const cmd = __s1.$a[0];
@@ -1332,36 +2224,32 @@ export function update(m, msg) {
 
 export function view(m, send) {
   const __v0 = m;
-  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 14))) __ox.assertFail("web/src/app.oxi:164:3: pattern match failed");
+  if (!((__v0 && __v0.$tag === "AppModel" && __v0.$a.length === 15))) __ox.assertFail("web/src/app.oxi:636:3: pattern match failed");
   const theme_mode = __v0.$a[0];
   const ex_id = __v0.$a[1];
   const code = __v0.$a[2];
   const tab = __v0.$a[3];
   const wasm_label = __v0.$a[4];
   const wasm_ready = __v0.$a[5];
-  const out_html = __v0.$a[6];
-  const diags_json = __v0.$a[7];
-  const js_html = __v0.$a[8];
-  const diag_count = __v0.$a[9];
-  const timing = __v0.$a[10];
-  const session_meta = __v0.$a[11];
-  const wasm_state = __v0.$a[12];
-  const copied = __v0.$a[13];
-  const __v3 = (() => {
-    const __s1 = wasm_state;
-    if ((__s1 === "ok")) {
-      return (() => {
-    const __s2 = wasm_ready;
-    if ((__s2 === true)) {
+  const out_view = __v0.$a[6];
+  const diags = __v0.$a[7];
+  const js_src = __v0.$a[8];
+  const diags_raw = __v0.$a[9];
+  const plain_out = __v0.$a[10];
+  const timing = __v0.$a[11];
+  const session_meta = __v0.$a[12];
+  const wasm_state = __v0.$a[13];
+  const copied = __v0.$a[14];
+  const __v1 = __ox.builtins["list.len"](diags);
+  const diag_count = __v1;
+  const __v2 = __ox.builtins["list.len"](__ox.builtins["string.split"](code, "\n"));
+  const total_lines = __v2;
+  const __v4 = (() => {
+    const __s3 = wasm_state;
+    if ((__s3 === "ok")) {
       return __ox.npmCall(host, "cls", ["badge_success"], false, false);
     }
-    if ((__s2 === false)) {
-      return __ox.npmCall(host, "cls", ["badge_secondary"], false, false);
-    }
-    return __ox.assertFail("non-exhaustive case");
-  })();
-    }
-    if ((__s1 === "err")) {
+    if ((__s3 === "err")) {
       return __ox.npmCall(host, "cls", ["badge_error"], false, false);
     }
     if (true) {
@@ -1369,10 +2257,10 @@ export function view(m, send) {
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const wasm_badge_cls = __v3;
-  const __v5 = (() => {
-    const __s4 = theme_mode;
-    if ((__s4 === "dark")) {
+  const wasm_badge_cls = __v4;
+  const __v6 = (() => {
+    const __s5 = theme_mode;
+    if ((__s5 === "dark")) {
       return "Switch to light theme";
     }
     if (true) {
@@ -1380,109 +2268,156 @@ export function view(m, send) {
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const theme_title = __v5;
-  const __v7 = (() => {
-    const __s6 = copied;
-    if ((__s6 === true)) {
+  const theme_title = __v6;
+  const __v8 = (() => {
+    const __s7 = copied;
+    if ((__s7 === true)) {
       return "Copied!";
     }
-    if ((__s6 === false)) {
+    if ((__s7 === false)) {
       return "Copy";
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const copy_label = __v7;
-  const __v9 = (() => {
-    const __s8 = (diag_count > 0);
-    if ((__s8 === true)) {
+  const copy_label = __v8;
+  const __v10 = (() => {
+    const __s9 = tab;
+    if ((__s9 === "js")) {
+      return js_src;
+    }
+    if ((__s9 === "diagnostics")) {
+      return diags_raw;
+    }
+    if (true) {
+      return plain_out;
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+  const copy_payload = __v10;
+  const __v12 = (() => {
+    const __s11 = (diag_count > 0);
+    if ((__s11 === true)) {
       return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["tab_badge"], false, false)]], __ox.listFromArray([__ox.fmt(diag_count)]));
     }
-    if ((__s8 === false)) {
+    if ((__s11 === false)) {
       return __ox.builtins["ui.none"]();
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const diag_badge = __v9;
-  const __v11 = (() => {
-    const __s10 = __ox.eq(tab, "output");
-    if ((__s10 === true)) {
+  const diag_badge = __v12;
+  const __v14 = (() => {
+    const __s13 = __ox.eq(tab, "output");
+    if ((__s13 === true)) {
       return __ox.npmCall(host, "cls", ["tab_active"], false, false);
     }
-    if ((__s10 === false)) {
+    if ((__s13 === false)) {
       return __ox.npmCall(host, "cls", ["tab_idle"], false, false);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const out_tab_cls = __v11;
-  const __v13 = (() => {
-    const __s12 = __ox.eq(tab, "diagnostics");
-    if ((__s12 === true)) {
+  const out_tab_cls = __v14;
+  const __v16 = (() => {
+    const __s15 = __ox.eq(tab, "diagnostics");
+    if ((__s15 === true)) {
       return __ox.npmCall(host, "cls", ["tab_active"], false, false);
     }
-    if ((__s12 === false)) {
+    if ((__s15 === false)) {
       return __ox.npmCall(host, "cls", ["tab_idle"], false, false);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const diag_tab_cls = __v13;
-  const __v15 = (() => {
-    const __s14 = __ox.eq(tab, "js");
-    if ((__s14 === true)) {
+  const diag_tab_cls = __v16;
+  const __v18 = (() => {
+    const __s17 = __ox.eq(tab, "js");
+    if ((__s17 === true)) {
       return __ox.npmCall(host, "cls", ["tab_active"], false, false);
     }
-    if ((__s14 === false)) {
+    if ((__s17 === false)) {
       return __ox.npmCall(host, "cls", ["tab_idle"], false, false);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const js_tab_cls = __v15;
-  const __v17 = (() => {
-    const __s16 = __ox.eq(tab, "output");
-    if ((__s16 === true)) {
+  const js_tab_cls = __v18;
+  const __v20 = (() => {
+    const __s19 = __ox.eq(tab, "output");
+    if ((__s19 === true)) {
       return __ox.npmCall(host, "cls", ["panel_active"], false, false);
     }
-    if ((__s16 === false)) {
+    if ((__s19 === false)) {
       return __ox.npmCall(host, "cls", ["panel_hidden"], false, false);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const out_panel_cls = __v17;
-  const __v19 = (() => {
-    const __s18 = __ox.eq(tab, "diagnostics");
-    if ((__s18 === true)) {
+  const out_panel_cls = __v20;
+  const __v22 = (() => {
+    const __s21 = __ox.eq(tab, "diagnostics");
+    if ((__s21 === true)) {
       return __ox.npmCall(host, "cls", ["panel_active"], false, false);
     }
-    if ((__s18 === false)) {
+    if ((__s21 === false)) {
       return __ox.npmCall(host, "cls", ["panel_hidden"], false, false);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const diag_panel_cls = __v19;
-  const __v21 = (() => {
-    const __s20 = __ox.eq(tab, "js");
-    if ((__s20 === true)) {
+  const diag_panel_cls = __v22;
+  const __v24 = (() => {
+    const __s23 = __ox.eq(tab, "js");
+    if ((__s23 === true)) {
       return __ox.npmCall(host, "cls", ["panel_active"], false, false);
     }
-    if ((__s20 === false)) {
+    if ((__s23 === false)) {
       return __ox.npmCall(host, "cls", ["panel_hidden"], false, false);
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const js_panel_cls = __v21;
-  const __v23 = (() => {
-    const __s22 = wasm_ready;
-    if ((__s22 === true)) {
+  const js_panel_cls = __v24;
+  const __v26 = (() => {
+    const __s25 = wasm_ready;
+    if ((__s25 === true)) {
       return false;
     }
-    if ((__s22 === false)) {
+    if ((__s25 === false)) {
       return true;
     }
     return __ox.assertFail("non-exhaustive case");
   })();
-  const is_disabled = __v23;
-  return __ox.h("div", [["key", "app-shell"], ["class", __ox.npmCall(host, "app_class", [theme_mode], false, false)], ["style", __ox.npmCall(host, "app_style", [theme_mode], false, false)]], __ox.listFromArray([__ox.h("header", [["class", __ox.npmCall(host, "cls", ["topbar"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["brand"], false, false)]], __ox.listFromArray([__ox.h("span", [], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "logo_svg", [], false, false))])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["wordmark"], false, false)]], __ox.listFromArray(["oxide"])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["domain"], false, false)]], __ox.listFromArray(["oxide.build"])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["version"], false, false)]], __ox.listFromArray(["v0.1"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["toolbar"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["select_wrap"], false, false)], ["title", "Load an example program"]], __ox.listFromArray([__ox.h("select", [["id", "example-select"], ["aria-label", "Example program"], ["class", __ox.npmCall(host, "cls", ["select"], false, false)], ["value", ex_id], ["on_change", ((ev) => {
+  const is_disabled = __v26;
+  const __v27 = __ox.builtins["float.round"](__ox.npmCall(host, "example_count", [], false, false));
+  const ex_count = __v27;
+  const __v29 = (() => {
+    const __s28 = __ox.eq(diag_count, 0);
+    if ((__s28 === true)) {
+      return __ox.h("div", [["class", __ox.npmCall(host, "cls", ["diag_ok"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["alert_title"], false, false)]], __ox.listFromArray(["No errors"])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["alert_desc"], false, false)]], __ox.listFromArray(["Types, effects, exhaustiveness, and refinements verified."]))]));
+    }
+    if ((__s28 === false)) {
+      return __ox.h("#fragment", [], __ox.listFromArray([...__ox.listToArray(build_diag_cards(diags, __ox.EMPTY))]));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+  const diag_content = __v29;
+  const __v32 = (() => {
+    const __s30 = (__ox.eq(js_src, "") && (diag_count > 0));
+    if ((__s30 === true)) {
+      return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["err_text"], false, false)]], __ox.listFromArray([("Cannot emit JS — fix " + __ox.fmt(diag_count) + " diagnostic(s) first.")]));
+    }
+    if ((__s30 === false)) {
+      return (() => {
+    const __s31 = __ox.eq(js_src, "");
+    if ((__s31 === true)) {
+      return __ox.h("span", [["class", __ox.npmCall(host, "cls", ["muted"], false, false)]], __ox.listFromArray(["ES module output appears here."]));
+    }
+    if ((__s31 === false)) {
+      return __ox.builtins["ui.raw"](highlight.js_html(js_src, __ox.npmProp(host, "tok_cls", false, false)));
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+    }
+    return __ox.assertFail("non-exhaustive case");
+  })();
+  const js_view_node = __v32;
+  return __ox.h("div", [["key", "app-shell"], ["class", __ox.npmCall(host, "app_class", [theme_mode], false, false)], ["style", __ox.npmCall(host, "app_style", [theme_mode], false, false)]], __ox.listFromArray([__ox.h("header", [["class", __ox.npmCall(host, "cls", ["topbar"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["brand"], false, false)]], __ox.listFromArray([logo_icon(), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["wordmark"], false, false)]], __ox.listFromArray(["oxide"])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["domain"], false, false)]], __ox.listFromArray(["oxide.build"])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["version"], false, false)]], __ox.listFromArray(["v0.1"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["toolbar"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["select_wrap"], false, false)], ["title", "Load an example program"]], __ox.listFromArray([__ox.h("select", [["id", "example-select"], ["aria-label", "Example program"], ["class", __ox.npmCall(host, "cls", ["select"], false, false)], ["value", ex_id], ["on_change", ((ev) => {
     return send(__ox.variant("SelectExample", [__ox.getProp(ev, "value")]));
-  })]], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "examples_options_html", [ex_id], false, false))])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["select_icon"], false, false)], ["aria-hidden", "true"]], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "chevron_svg", [], false, false))]))])), __ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["btn_run"], false, false)], ["disabled", is_disabled], ["title", "Run main() (Ctrl/Cmd+Enter)"], ["on_click", ((_ev) => {
+  })]], __ox.listFromArray([...__ox.listToArray(build_options(0, ex_count, __ox.EMPTY))])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["select_icon"], false, false)], ["aria-hidden", "true"]], __ox.listFromArray([chevron_icon()]))])), __ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["btn_run"], false, false)], ["disabled", is_disabled], ["title", "Run main() (Ctrl/Cmd+Enter)"], ["on_click", ((_ev) => {
     return send(__ox.variant("RunCode", []));
   })]], __ox.listFromArray(["▶ Run"])), __ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["btn_outline"], false, false)], ["disabled", is_disabled], ["title", "Type & effect check"], ["on_click", ((_ev_1) => {
     return send(__ox.variant("CheckCode", []));
@@ -1492,19 +2427,13 @@ export function view(m, send) {
     return send(__ox.variant("FormatCode", []));
   })]], __ox.listFromArray(["Format"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["status_group"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", wasm_badge_cls]], __ox.listFromArray([wasm_label])), __ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["btn_theme"], false, false)], ["title", theme_title], ["aria-label", "Toggle theme"], ["on_click", ((_ev_4) => {
     return send(__ox.variant("ToggleTheme", []));
-  })]], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "theme_icon_svg", [theme_mode], false, false))])), __ox.h("a", [["class", __ox.npmCall(host, "cls", ["nav_link"], false, false)], ["href", "https://github.com/ryuzcorp/oxide"], ["target", "_blank"], ["rel", "noreferrer"]], __ox.listFromArray(["GitHub"])), __ox.h("a", [["class", __ox.npmCall(host, "cls", ["nav_link"], false, false)], ["href", "https://github.com/ryuzcorp/oxide/blob/main/DOCS.md"], ["target", "_blank"], ["rel", "noreferrer"]], __ox.listFromArray(["Docs"]))]))])), __ox.h("main", [["id", "workspace"], ["class", __ox.npmCall(host, "cls", ["workspace"], false, false)]], __ox.listFromArray([__ox.h("section", [["id", "upper-pane"], ["class", __ox.npmCall(host, "cls", ["upper_pane"], false, false)], ["style", __ox.npmCall(host, "upper_flex_style", [], false, false)]], __ox.listFromArray([__ox.h("div", [["id", "editor-pane"], ["class", __ox.npmCall(host, "cls", ["editor_pane"], false, false)], ["style", __ox.npmCall(host, "editor_flex_style", [], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_header"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_title"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["dot_oxide"], false, false)]], __ox.listFromArray([])), __ox.h("span", [], __ox.listFromArray(["main.oxi"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __ox.listFromArray([__ox.h("kbd", [["class", __ox.npmCall(host, "cls", ["kbd"], false, false)]], __ox.listFromArray(["Ctrl+↵"])), " run · ", __ox.h("kbd", [["class", __ox.npmCall(host, "cls", ["kbd"], false, false)]], __ox.listFromArray(["Ctrl+⇧+F"])), " format"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["editor_body"], false, false)]], __ox.listFromArray([__ox.h("div", [["id", "editor-gutter"], ["class", __ox.npmCall(host, "cls", ["gutter"], false, false)], ["aria-hidden", "true"]], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "render_gutter_html", [code, diags_json], false, false))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["editor_stage"], false, false)]], __ox.listFromArray([__ox.h("pre", [["id", "highlight-layer"], ["class", __ox.npmCall(host, "cls", ["highlight_layer"], false, false)], ["aria-hidden", "true"]], __ox.listFromArray([__ox.h("code", [], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "render_oxide_html", [code], false, false))]))])), __ox.h("textarea", [["id", "editor-input"], ["class", __ox.npmCall(host, "cls", ["editor_input"], false, false)], ["spellcheck", "false"], ["autocapitalize", "off"], ["autocomplete", "off"], ["autocorrect", "off"], ["aria-label", "Oxide source editor"], ["value", code], ["on_input", ((ev_1) => {
+  })]], __ox.listFromArray([theme_icon(theme_mode)])), __ox.h("a", [["class", __ox.npmCall(host, "cls", ["nav_link"], false, false)], ["href", "https://github.com/ryuzcorp/oxide"], ["target", "_blank"], ["rel", "noreferrer"]], __ox.listFromArray(["GitHub"])), __ox.h("a", [["class", __ox.npmCall(host, "cls", ["nav_link"], false, false)], ["href", "https://github.com/ryuzcorp/oxide/blob/main/DOCS.md"], ["target", "_blank"], ["rel", "noreferrer"]], __ox.listFromArray(["Docs"]))]))])), __ox.h("main", [["id", "workspace"], ["class", __ox.npmCall(host, "cls", ["workspace"], false, false)]], __ox.listFromArray([__ox.h("section", [["id", "upper-pane"], ["class", __ox.npmCall(host, "cls", ["upper_pane"], false, false)], ["style", __ox.npmCall(host, "upper_flex_style", [], false, false)]], __ox.listFromArray([__ox.h("div", [["id", "editor-pane"], ["class", __ox.npmCall(host, "cls", ["editor_pane"], false, false)], ["style", __ox.npmCall(host, "editor_flex_style", [], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_header"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_title"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["dot_oxide"], false, false)]], __ox.listFromArray([])), __ox.h("span", [], __ox.listFromArray(["main.oxi"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __ox.listFromArray([__ox.h("kbd", [["class", __ox.npmCall(host, "cls", ["kbd"], false, false)]], __ox.listFromArray(["Ctrl+↵"])), " run · ", __ox.h("kbd", [["class", __ox.npmCall(host, "cls", ["kbd"], false, false)]], __ox.listFromArray(["Ctrl+⇧+F"])), " format"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["editor_body"], false, false)]], __ox.listFromArray([__ox.h("div", [["id", "editor-gutter"], ["class", __ox.npmCall(host, "cls", ["gutter"], false, false)], ["aria-hidden", "true"]], __ox.listFromArray([...__ox.listToArray(build_gutter(1, total_lines, diags, __ox.EMPTY))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["editor_stage"], false, false)]], __ox.listFromArray([__ox.h("pre", [["id", "highlight-layer"], ["class", __ox.npmCall(host, "cls", ["highlight_layer"], false, false)], ["aria-hidden", "true"]], __ox.listFromArray([__ox.h("code", [], __ox.listFromArray([__ox.builtins["ui.raw"](highlight.oxide_html(code, __ox.npmProp(host, "tok_cls", false, false)))]))])), __ox.h("textarea", [["id", "editor-input"], ["class", __ox.npmCall(host, "cls", ["editor_input"], false, false)], ["spellcheck", "false"], ["autocapitalize", "off"], ["autocomplete", "off"], ["autocorrect", "off"], ["aria-label", "Oxide source editor"], ["value", code], ["on_input", ((ev_1) => {
     send(__ox.variant("EditCode", [__ox.getProp(ev_1, "value")]));
     return __ox.npmCall(host, "sync_scroll", [], false, false);
   })], ["on_scroll", ((_ev_5) => {
     return __ox.npmCall(host, "sync_scroll", [], false, false);
   })], ["on_keydown", ((ev_2) => {
-    return __ox.npmCall(host, "handle_editor_key", [ev_2, (() => {
-    return send(__ox.variant("RunCode", []));
-  }), (() => {
-    return send(__ox.variant("FormatCode", []));
-  }), ((next_c) => {
-    return send(__ox.variant("EditCode", [next_c]));
-  })], false, false);
+    return handle_editor_keydown(ev_2, code, send);
   })]], __ox.listFromArray([code]))]))]))])), __ox.h("div", [["id", "splitter-v"], ["class", __ox.npmCall(host, "cls", ["splitter_v"], false, false)], ["role", "separator"], ["aria-orientation", "vertical"], ["tabindex", "0"], ["on_pointerdown", ((ev_3) => {
     return __ox.npmCall(host, "start_drag_v", [ev_3], false, false);
   })]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["grip_v"], false, false)]], __ox.listFromArray([]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["result_pane"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_header"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["tabs_list"], false, false)], ["role", "tablist"]], __ox.listFromArray([__ox.h("button", [["type", "button"], ["class", out_tab_cls], ["role", "tab"], ["aria-selected", __ox.eq(tab, "output")], ["on_click", ((_ev_6) => {
@@ -1514,12 +2443,12 @@ export function view(m, send) {
   })]], __ox.listFromArray(["Diagnostics", diag_badge])), __ox.h("button", [["type", "button"], ["class", js_tab_cls], ["role", "tab"], ["aria-selected", __ox.eq(tab, "js")], ["on_click", ((_ev_8) => {
     return send(__ox.variant("SetTab", ["js"]));
   })]], __ox.listFromArray(["JS (ESM)"]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_actions"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["pane_meta"], false, false)]], __ox.listFromArray([timing])), __ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["btn_mini"], false, false)], ["title", "Copy current result"], ["on_click", ((_ev_9) => {
-    return __ox.npmCall(host, "copy_active", [tab, (() => {
+    return __ox.npmCall(host, "copy_text", [copy_payload, (() => {
     return send(__ox.variant("CopyResult", []));
   }), (() => {
     return send(__ox.variant("ResetCopyLabel", []));
   })], false, false);
-  })]], __ox.listFromArray([copy_label]))]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["result_body"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", out_panel_cls], ["role", "tabpanel"]], __ox.listFromArray([__ox.h("pre", [["class", __ox.npmCall(host, "cls", ["output_view"], false, false)]], __ox.listFromArray([__ox.builtins["ui.raw"](out_html)]))])), __ox.h("div", [["class", diag_panel_cls], ["role", "tabpanel"]], __ox.listFromArray([__ox.h("div", [["id", "diag-list"], ["class", __ox.npmCall(host, "cls", ["diag_list"], false, false)]], __ox.listFromArray([__ox.builtins["ui.raw"](__ox.npmCall(host, "render_diag_list_html", [diags_json], false, false))]))])), __ox.h("div", [["class", js_panel_cls], ["role", "tabpanel"]], __ox.listFromArray([__ox.h("pre", [["class", __ox.npmCall(host, "cls", ["js_view"], false, false)]], __ox.listFromArray([__ox.h("code", [], __ox.listFromArray([__ox.builtins["ui.raw"](js_html)]))]))]))]))]))])), __ox.h("div", [["id", "splitter-h"], ["class", __ox.npmCall(host, "cls", ["splitter_h"], false, false)], ["role", "separator"], ["aria-orientation", "horizontal"], ["tabindex", "0"], ["on_pointerdown", ((ev_4) => {
+  })]], __ox.listFromArray([copy_label]))]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["result_body"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", out_panel_cls], ["role", "tabpanel"]], __ox.listFromArray([__ox.h("pre", [["class", __ox.npmCall(host, "cls", ["output_view"], false, false)]], __ox.listFromArray([render_output_panel(out_view)]))])), __ox.h("div", [["class", diag_panel_cls], ["role", "tabpanel"]], __ox.listFromArray([__ox.h("div", [["id", "diag-list"], ["class", __ox.npmCall(host, "cls", ["diag_list"], false, false)]], __ox.listFromArray([diag_content]))])), __ox.h("div", [["class", js_panel_cls], ["role", "tabpanel"]], __ox.listFromArray([__ox.h("pre", [["class", __ox.npmCall(host, "cls", ["js_view"], false, false)]], __ox.listFromArray([__ox.h("code", [], __ox.listFromArray([js_view_node]))]))]))]))]))])), __ox.h("div", [["id", "splitter-h"], ["class", __ox.npmCall(host, "cls", ["splitter_h"], false, false)], ["role", "separator"], ["aria-orientation", "horizontal"], ["tabindex", "0"], ["on_pointerdown", ((ev_4) => {
     return __ox.npmCall(host, "start_drag_h", [ev_4], false, false);
   })]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["grip_h"], false, false)]], __ox.listFromArray([]))])), __ox.h("section", [["class", __ox.npmCall(host, "cls", ["repl_pane"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_header"], false, false)]], __ox.listFromArray([__ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_title"], false, false)]], __ox.listFromArray([__ox.h("span", [["class", __ox.npmCall(host, "cls", ["dot_green"], false, false)]], __ox.listFromArray([])), __ox.h("span", [], __ox.listFromArray(["REPL"])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["badge_secondary"], false, false)]], __ox.listFromArray(["ghostty-web"])), __ox.h("span", [["class", __ox.npmCall(host, "cls", ["pane_meta_desktop"], false, false)]], __ox.listFromArray([session_meta]))])), __ox.h("div", [["class", __ox.npmCall(host, "cls", ["pane_actions"], false, false)]], __ox.listFromArray([__ox.h("button", [["type", "button"], ["class", __ox.npmCall(host, "cls", ["btn_mini"], false, false)], ["on_click", ((_ev_10) => {
     return send(__ox.variant("ReplCmd", [":load"]));
@@ -1541,10 +2470,8 @@ export function main() {
   const init_m = __v1;
   return __ox.withProviders([["Renderer", __ox.makeMock("WebRenderer", null)]], () => {
     return __ox.builtins["ui.mount_app"]("#app", init_m, update, view, ((send) => {
-    __ox.npmCall(host, "after_render", [], false, false);
     return __ox.npmCall(host, "boot_runtime", [mode, ((label) => {
-    send(__ox.variant("WasmReady", [label]));
-    return __ox.npmCall(host, "after_render", [], false, false);
+    return send(__ox.variant("WasmReady", [label]));
   }), ((err) => {
     return send(__ox.variant("WasmFailed", [err]));
   }), ((meta) => {

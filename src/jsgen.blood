@@ -154,7 +154,7 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
   };
   const isEventAttr = (k) => k.startsWith("on_") || k.startsWith("on-") || (k.length > 2 && k.startsWith("on") && k[2] >= "A" && k[2] <= "Z");
   const eventNameOf = (k) => (k.startsWith("on_") || k.startsWith("on-")) ? k.slice(3).toLowerCase() : k.slice(2).toLowerCase();
-  const normAttrName = (k) => (k === "class_name" || k === "className" ? "class" : (k === "html_for" || k === "htmlFor" ? "for" : k));
+  const normAttrName = (k) => (k === "class_name" || k === "className" ? "class" : (k === "html_for" || k === "htmlFor" ? "for" : (k === "view_box" ? "viewBox" : k)));
   const renderToString = (v) => {
     if (!v || !v.$vnode || v.kind === "none") return "";
     if (v.kind === "text") return escHtml(v.text);

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "app": "../bin/oxide build src/app.oxi -o src/app.js --lib",
+    "app": "../bin/oxide build src/app.oxi -o src/app.js --lib && ../bin/oxide build src/repl_core.oxi -o src/repl_core.js --lib",
     "wasm": "bash ../scripts/build-wasm.sh ./public/oxide.wasm"
   },
   "dependencies": {
