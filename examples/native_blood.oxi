@@ -26,7 +26,7 @@ pub fn sum_tail(n: Int, acc: Int) -> Int {
 pub fn main() -> Nil
   needs { Console }
 {
-  let joined = path.join("src", "main.ox")
+  let joined = path.join("src", "main.oxi")
   let parsed = try num.parse_i64("42")
   Console.print(render_greeting(.Casual("Blood")))
   Console.print("path=${joined}")

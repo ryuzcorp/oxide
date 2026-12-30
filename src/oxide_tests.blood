@@ -1,7 +1,7 @@
 namespace oxide
 
 priv fn check_src(src: str) -> CheckedProgram {
-    let loaded = load_single_source("test.ox", src)
+    let loaded = load_single_source("test.oxi", src)
     check_program(move loaded)
 }
 
@@ -190,13 +190,13 @@ test "missing needs effect emits E0402 matching JSON diagnostic schema" {
   Fs.write_text(path, data)?
 }
 "#
-    let loaded = load_single_source("app.ox", src)
+    let loaded = load_single_source("app.oxi", src)
     let checked = check_program(move loaded)
     assert checked.diagnostics.len() == 1
     let d = checked.diagnostics[0]
     assert d.code == "E0402"
     assert d.severity == "error"
-    assert d.file == "app.ox"
+    assert d.file == "app.oxi"
     assert d.line == 2
     assert d.col == 3
     assert d.message == "Function 'save_cfg' uses effect 'Fs' not declared in its 'needs' clause"
@@ -319,14 +319,14 @@ pub fn classify(status: Int) -> String {
   }
 }
 "#
-    let first = match format_source("fmt.ox", messy) {
+    let first = match format_source("fmt.oxi", messy) {
         .Ok(s) => s,
         .Err(_) => {
             assert false
             ""
         },
     }
-    let second = match format_source("fmt.ox", first) {
+    let second = match format_source("fmt.oxi", first) {
         .Ok(s) => s,
         .Err(_) => {
             assert false
@@ -344,8 +344,8 @@ test "circular imports and private cross-module access are rejected" {
         let dir = std.r#test.TempDir.with_prefix("oxide_mods")?
         defer std.r#test.TempDir.close(move dir)?
 
-        let a_path = std.path.join(dir.path(), "a.ox")
-        let b_path = std.path.join(dir.path(), "b.ox")
+        let a_path = std.path.join(dir.path(), "a.oxi")
+        let b_path = std.path.join(dir.path(), "b.oxi")
         std.sys.write_text(a_path, "import b\npub fn fa() -> Int { b.fb() }\n")?
         std.sys.write_text(b_path, "import a\npub fn fb() -> Int { a.fa() }\n")?
 
@@ -354,8 +354,8 @@ test "circular imports and private cross-module access are rejected" {
         assert checked_cycle.diagnostics.len() >= 1
         assert checked_cycle.diagnostics[0].code == "E0201"
 
-        let lib_path = std.path.join(dir.path(), "lib.ox")
-        let app_path = std.path.join(dir.path(), "app.ox")
+        let lib_path = std.path.join(dir.path(), "lib.oxi")
+        let app_path = std.path.join(dir.path(), "app.oxi")
         std.sys.write_text(lib_path, "fn secret() -> Int { 42 }\npub fn open() -> Int { secret() }\n")?
         std.sys.write_text(app_path, "import lib\npub fn main() -> Nil { let _ = lib.secret()\n Nil }\n")?
 
@@ -540,7 +540,7 @@ pub fn check_web(inp: HTMLInputElement) -> String needs { Web } {
   "${u.to_json()}|${enc}|${hv}|${inp.id}"
 }
 "#
-    let loaded = load_single_source_with_dts("web.ox", ok_src, dts)
+    let loaded = load_single_source_with_dts("web.oxi", ok_src, dts)
     let checked = check_program(move loaded)
     provide { std.sys.Host } {
         if checked.diagnostics.len() > 0 {
@@ -562,7 +562,7 @@ pub fn enc(s: String) -> String {
   btoa(s)
 }
 "#
-    let bad_checked = check_program(load_single_source_with_dts("bad.ox", bad_src, dts))
+    let bad_checked = check_program(load_single_source_with_dts("bad.oxi", bad_src, dts))
     assert bad_checked.diagnostics.len() == 1
     assert bad_checked.diagnostics[0].code == "E0402"
 }
@@ -611,7 +611,7 @@ export function shout(x) { return `${x}!`; }
         let helper_js = std.path.join(root, "helper.js")
         let _ = try { std.sys.write_text(helper_js, r#"export function addOne(n) { return n + 1; }"#)? } catch { _ => {} }
 
-        let app_ox = std.path.join(root, "app.ox")
+        let app_ox = std.path.join(root, "app.oxi")
         let _ = try { std.sys.write_text(app_ox, r#"
 import "greeter" as greeter
 import "tiny-js" as tiny
@@ -649,7 +649,7 @@ pub fn main() -> Nil needs { Console } {
         assert !js.contains("module.exports")
 
         // Type mismatch against `.d.ts` must fail with E0301
-        let bad_ox = std.path.join(root, "bad.ox")
+        let bad_ox = std.path.join(root, "bad.oxi")
         let _ = try { std.sys.write_text(bad_ox, r#"
 import "greeter" as greeter
 pub fn bad() -> String {
@@ -677,7 +677,7 @@ test "real lib.dom.d.ts parses and typechecks Web APIs" {
         let dom_src = try { std.sys.Fs.read_text(dom_path)? } catch { _ => "" }
         let _ = try { std.sys.write_text(std.path.join(ts_lib_dir, "lib.dom.d.ts"), dom_src)? } catch { _ => {} }
 
-        let app_ox = std.path.join(root, "dom_app.ox")
+        let app_ox = std.path.join(root, "dom_app.oxi")
         let _ = try { std.sys.write_text(app_ox, r#"
 pub fn test_dom(inp: HTMLInputElement) -> String needs { Web, Location } {
   let ok = URL.can_parse("https://oxide.build/?k=v")
@@ -842,11 +842,11 @@ pub fn sum_tail(n: Int, acc: Int) -> Int {
   }
 }
 pub fn main() -> Nil needs { Console } {
-  let p = path.join("a", "b.ox")
+  let p = path.join("a", "b.oxi")
   Console.print("${p}:${sum_tail(100_000, 0)}")
 }
 "#
-    let loaded = load_single_source("native.ox", src)
+    let loaded = load_single_source("native.oxi", src)
     let checked = check_program(move loaded)
     assert checked.diagnostics.len() == 0
     let blood_code = transpile_program_blood(move checked)
@@ -871,7 +871,7 @@ pub fn main() -> Nil needs { Console } {
   Console.print("${classify(200)}|${classify(404)}|${classify(503)}|${classify(302)}")
 }
 "#
-    let checked = check_program(load_single_source("guard.ox", guard_src))
+    let checked = check_program(load_single_source("guard.oxi", guard_src))
     assert checked.diagnostics.len() == 0
     let blood_code = transpile_program_blood(move checked)
     assert blood_code.contains("loop {")
@@ -945,7 +945,7 @@ interface A { a: string; }
 interface B { b: number; }
 declare function makePair(): A & B;
 "#
-    let bad_inter = check_program(load_single_source_with_dts("inter.ox", r#"
+    let bad_inter = check_program(load_single_source_with_dts("inter.oxi", r#"
 pub fn bad() -> String needs { Web } {
   make_pair()
 }

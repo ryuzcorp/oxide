@@ -1,6 +1,6 @@
 # The Oxide Language Book
 
-**Version:** `0.1.0` · **Extension:** `.ox` · **Targets:** Blood Bytecode VM & ES Module JavaScript (Browser / Node.js)
+**Version:** `0.1.0` · **Extension:** `.oxi` · **Targets:** Blood Bytecode VM & ES Module JavaScript (Browser / Node.js)
 
 Oxide is an explicit, unambiguous scripting language designed for both human readability and automated/AI code-edit loops. Every branch is exhaustive, every side effect and typed failure is declared in function signatures, absence has a single representation (`Option(a)`), and diagnostics are emitted as structured JSON with concrete fix hints.
 
@@ -55,7 +55,7 @@ blood build oxide.main -o bin/oxide --opt 2
 
 ### Hello World
 
-Create `hello.ox`:
+Create `hello.oxi`:
 
 ```gleam
 pub fn main() -> Nil
@@ -68,26 +68,26 @@ pub fn main() -> Nil
 Run it on the Blood VM:
 
 ```sh
-./bin/oxide run hello.ox
+./bin/oxide run hello.oxi
 ```
 
 Check types, effects, exhaustiveness, and refinements without executing:
 
 ```sh
-./bin/oxide check hello.ox
-./bin/oxide check --json hello.ox
+./bin/oxide check hello.oxi
+./bin/oxide check --json hello.oxi
 ```
 
 Transpile it to an ES module and run it with Node.js (or load it in a browser with `<script type="module">`):
 
 ```sh
-./bin/oxide build hello.ox --target js -o dist/hello.js
+./bin/oxide build hello.oxi --target js -o dist/hello.js
 node dist/hello.js
 ```
 
 ### Single-File Scripts
 
-Single-file `.ox` scripts run directly without a manifest file. Multi-file projects can optionally place an `oxide.toml` at the project root so imports resolve against `<root>/src/` and `<root>/` as well as relative to the importing file.
+Single-file `.oxi` scripts run directly without a manifest file. Multi-file projects can optionally place an `oxide.toml` at the project root so imports resolve against `<root>/src/` and `<root>/` as well as relative to the importing file.
 
 ---
 
@@ -96,7 +96,7 @@ Single-file `.ox` scripts run directly without a manifest file. Multi-file proje
 ### Encoding, Comments & Delimiters
 
 - **Encoding:** UTF-8 source files (invalid UTF-8 produces `E0100`).
-- **Comments:** Line comments start with `//` and run to end of line. There are no block comments in `.ox`.
+- **Comments:** Line comments start with `//` and run to end of line. There are no block comments in `.oxi`.
 - **Semicolons:** None. Line breaks and block structure delimit statements.
 - **Formatting:** One canonical style (2-space indentation), enforced by `oxide fmt` with no config flags.
 
@@ -483,8 +483,8 @@ The standard library functions `list.map`, `list.filter`, `list.fold`, `list.eac
   import "https://esm.sh/pkg" as pkg   // browser CDN ES module URL
   ```
 - **Resolution order for bare imports:**
-  1. Relative `.ox` file (`<importer_dir>/<path>.ox`)
-  2. Project-root `.ox` files (`<root>/src/<path>.ox`, `<root>/<path>.ox`) if `oxide.toml` is found
+  1. Relative `.oxi` file (`<importer_dir>/<path>.oxi`)
+  2. Project-root `.oxi` files (`<root>/src/<path>.oxi`, `<root>/<path>.oxi`) if `oxide.toml` is found
   3. Built-in standard module (`int`, `float`, `string`, `list`, `map`, `option`, `html`, `json`, `uri`, `location`, `document`, `local_storage`, `session_storage`, `history`, `navigator`, `window`, `fetch`)
   4. npm package / `.d.ts` / JS module in `node_modules`
 - **Circular imports** are a compile error (`E0201`).
@@ -590,13 +590,13 @@ Ambient `.d.ts` globals (`btoa`, `atob`, `structured_clone`, etc.) require `need
 
 ## 12. JavaScript Transpilation (ES Modules Only)
 
-Oxide compiles `.ox` programs to clean, standalone **ES modules** (`import` / `export`). CommonJS (`require` / `module.exports`) is never emitted.
+Oxide compiles `.oxi` programs to clean, standalone **ES modules** (`import` / `export`). CommonJS (`require` / `module.exports`) is never emitted.
 
 ```sh
-./bin/oxide build app.ox --target js -o dist/app.js
-./bin/oxide build app.ox --target js -o dist/app.js
-./bin/oxide build lib.ox --lib -o dist/lib.js
-./bin/oxide js app.ox --stdout
+./bin/oxide build app.oxi --target js -o dist/app.js
+./bin/oxide build app.oxi --target js -o dist/app.js
+./bin/oxide build lib.oxi --lib -o dist/lib.js
+./bin/oxide js app.oxi --stdout
 ```
 
 Accepted `--target` values: `js` (default, ES modules for browser & Node.js), `blood` (`.blood` source), or `native` (standalone executable via Blood).
@@ -623,7 +623,7 @@ Oxide resolves JavaScript modules from `node_modules`, relative paths, `node:*`,
 
 ### Automatic Web `.d.ts` Discovery
 
-When loading a `.ox` file, Oxide walks upward looking for `node_modules/@types/web` or `node_modules/typescript/lib/lib.dom.d.ts`. When found, it automatically parses ambient Web interfaces, inheritance hierarchies (e.g., `HTMLInputElement <: HTMLElement <: Element`), static/constructor objects (`URL`, `Headers`, `AbortController`), type aliases, and global functions (`btoa`, `atob`, etc.).
+When loading a `.oxi` file, Oxide walks upward looking for `node_modules/@types/web` or `node_modules/typescript/lib/lib.dom.d.ts`. When found, it automatically parses ambient Web interfaces, inheritance hierarchies (e.g., `HTMLInputElement <: HTMLElement <: Element`), static/constructor objects (`URL`, `Headers`, `AbortController`), type aliases, and global functions (`btoa`, `atob`, etc.).
 
 ### What the `.d.ts` Parser Supports
 
@@ -881,11 +881,11 @@ Effect-inspired modules for secret safety, unit-safe time, deterministic retries
 
 | Command | Behavior |
 | --- | --- |
-| `oxide run <file.ox> [args...]` | Compile to bytecode and execute `pub fn main() -> Nil` on the Blood VM. |
-| `oxide build <path> [-o <out>] [--target js\|blood\|native] [--lib] [--stdout]` | Transpile `.ox` to ES module `.js` (default), native `.blood` source, or compile a standalone native binary via Blood. |
+| `oxide run <file.oxi> [args...]` | Compile to bytecode and execute `pub fn main() -> Nil` on the Blood VM. |
+| `oxide build <path> [-o <out>] [--target js\|blood\|native] [--lib] [--stdout]` | Transpile `.oxi` to ES module `.js` (default), native `.blood` source, or compile a standalone native binary via Blood. |
 | `oxide js <path> [-o <out>] [--stdout] [--lib]` | Alias for `oxide build`. |
 | `oxide check [--json] <path>` | Run type, effect, exhaustiveness, refinement, and `.d.ts` checks without executing. |
-| `oxide fmt [--check] <path>` | Format `.ox` files into canonical 2-space style (`--check` exits `1` if changes are needed). |
+| `oxide fmt [--check] <path>` | Format `.oxi` files into canonical 2-space style (`--check` exits `1` if changes are needed). |
 | `oxide test <path>` | Execute all top-level `test "..." { ... }` blocks in the target file or directory. |
 | `oxide --version` / `-V` | Print the compiler version (`oxide 0.1.0`). |
 | `oxide --help` / `-h` | Print CLI usage summary. |
@@ -904,7 +904,7 @@ Effect-inspired modules for secret safety, unit-safe time, deterministic retries
     "code": "E0402",
     "severity": "error",
     "message": "Function 'save_cfg' uses effect 'Fs' not declared in its 'needs' clause",
-    "file": "app.ox",
+    "file": "app.oxi",
     "line": 12,
     "col": 3,
     "span": [210, 234],
@@ -1033,7 +1033,7 @@ pat_list      = pattern { "," pattern } ;
 ## 19. Host Compiler & Runtime Architecture
 
 ```
-.ox source ─► Lexer ─► Parser ─► Module Loader (+ node_modules / .d.ts) ─► Checker
+.oxi source ─► Lexer ─► Parser ─► Module Loader (+ node_modules / .d.ts) ─► Checker
                                                                             │
                                                       ┌─────────────────────┴─────────────────────┐
                                                       ▼                                           ▼
@@ -1059,6 +1059,6 @@ pat_list      = pattern { "," pattern } ;
 | `src/web_vm.blood` | Pure `URL`/`URLSearchParams`/`json`/`uri`, VNode HTML SSR, and deterministic Web mocks |
 | `src/bloodgen.blood` | Native Blood (`0.0.25`) transpiler (`--target blood` / `--target native`, `loop` TCO, direct `blood:*` calls) |
 | `src/jsgen.blood` | ES module JS transpiler (`__tco` loops, DOM runtime, `__ox` npm/`.d.ts` interop) |
-| `src/fmt.blood` | Single-style canonical 2-space `.ox` formatter with comment preservation |
+| `src/fmt.blood` | Single-style canonical 2-space `.oxi` formatter with comment preservation |
 | `src/main.blood` | `oxide` CLI (`run`, `build`/`js`, `check [--json]`, `fmt`, `test`) |
 | `src/oxide_tests.blood` | Blood unit & integration test suite |

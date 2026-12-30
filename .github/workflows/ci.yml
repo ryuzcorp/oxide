@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BLOOD_TOOLCHAIN: "0.0.25"
+
 jobs:
   test:
     runs-on: ubuntu-24.04

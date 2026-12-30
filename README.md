@@ -32,11 +32,11 @@ Build Oxide with [Blood](https://github.com/anomalyco/blood) (`0.0.25`):
 git clone https://github.com/ryuzcorp/oxide.git && cd oxide
 blood build oxide.main -o bin/oxide --opt 2
 
-./bin/oxide run examples/hello.ox
+./bin/oxide run examples/hello.oxi
 ./bin/oxide test examples
-./bin/oxide build examples/frontend.ox --target js -o dist/frontend.js
-./bin/oxide build examples/native_blood.ox --target native -o dist/native_blood
-./bin/oxide build examples/native_blood.ox --target blood -o dist/native_blood.blood
+./bin/oxide build examples/frontend.oxi --target js -o dist/frontend.js
+./bin/oxide build examples/native_blood.oxi --target native -o dist/native_blood
+./bin/oxide build examples/native_blood.oxi --target blood -o dist/native_blood.blood
 ```
 
 To run the compiler's own Blood test suite:
@@ -224,7 +224,7 @@ pub fn main() -> Nil needs { Console } {
 Transpile and run:
 
 ```sh
-./bin/oxide build app.ox --target js -o app.js
+./bin/oxide build app.oxi --target js -o app.js
 node app.js
 # 1.2.3|HELLO OXIDE|yo world|TAG-OK|15|js!|42
 ```
@@ -232,7 +232,7 @@ node app.js
 ### Machine-readable diagnostics
 
 ```sh
-./bin/oxide check --json app.ox
+./bin/oxide check --json app.oxi
 ```
 
 ```json
@@ -241,7 +241,7 @@ node app.js
     "code": "E0402",
     "severity": "error",
     "message": "Function 'save_cfg' uses effect 'Fs' not declared in its 'needs' clause",
-    "file": "app.ox",
+    "file": "app.oxi",
     "line": 12,
     "col": 3,
     "span": [210, 234],
@@ -254,7 +254,7 @@ node app.js
 
 | Target | Command | Good for |
 | --- | --- | --- |
-| Blood Bytecode VM | `oxide run <file.ox>` | Instant scripting, CLIs, deterministic `oxide test`, SSR checks |
+| Blood Bytecode VM | `oxide run <file.oxi>` | Instant scripting, CLIs, deterministic `oxide test`, SSR checks |
 | ES Module JavaScript | `oxide build <path> --target js` | Browsers (`<script type="module">`), Node.js, npm/`.d.ts` interop |
 | Native Blood / Binary | `oxide build <path> --target blood\|native` | Standalone native executables, 100k `loop` TCO, direct `import "blood:..."` calls |
 
@@ -264,10 +264,10 @@ The `oxide` CLI handles everything in one binary:
 
 | Command | What it does |
 | --- | --- |
-| `oxide run <file.ox> [args...]` | Compile to bytecode and execute `main()` |
-| `oxide build <path> [-o <out>] [--target js\|blood\|native] [--lib] [--stdout]` | Transpile/build `.ox` to ES module `.js` (default), `.blood`, or a native binary (alias: `oxide js`) |
+| `oxide run <file.oxi> [args...]` | Compile to bytecode and execute `main()` |
+| `oxide build <path> [-o <out>] [--target js\|blood\|native] [--lib] [--stdout]` | Transpile/build `.oxi` to ES module `.js` (default), `.blood`, or a native binary (alias: `oxide js`) |
 | `oxide check [--json] <path>` | Type, effect, exhaustiveness, refinement, and `.d.ts` checks |
-| `oxide fmt [--check] <path>` | Format `.ox` files into the single canonical 2-space style |
+| `oxide fmt [--check] <path>` | Format `.oxi` files into the single canonical 2-space style |
 | `oxide test <path>` | Run top-level `test "..." { ... }` blocks |
 
 See the full **[Oxide Language Book (`DOCS.md`)](DOCS.md)** for the standard library, all effects and mocks, error codes (`E0100`–`E0501`), and the formal EBNF grammar.
@@ -277,7 +277,7 @@ See the full **[Oxide Language Book (`DOCS.md`)](DOCS.md)** for the standard lib
 | Path | Contents |
 | --- | --- |
 | [`DOCS.md`](DOCS.md), [`llms.txt`](llms.txt) | Complete language book and compact coding-agent reference |
-| [`examples/`](examples/) | Runnable `.ox` programs (`hello.ox`, `ports.ox`, `frontend.ox`, `modules/`) |
+| [`examples/`](examples/) | Runnable `.oxi` programs (`hello.oxi`, `ports.oxi`, `frontend.oxi`, `modules/`) |
 | [`src/lexer.blood`](src/lexer.blood), [`src/parser.blood`](src/parser.blood), [`src/ast.blood`](src/ast.blood) | Lexer, parser, JSX, string imports, and spanned AST |
 | [`src/dts.blood`](src/dts.blood), [`src/dts_check.blood`](src/dts_check.blood) | TypeScript `.d.ts` parser, `node_modules` / `lib.dom.d.ts` resolver, and subtyping |
 | [`src/loader.blood`](src/loader.blood), [`src/types.blood`](src/types.blood), [`src/check.blood`](src/check.blood) | Module loader, HM inference, `needs`/`fails`, exhaustiveness, refinements |

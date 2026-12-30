@@ -1887,8 +1887,8 @@ priv fn JsGen.emit_block_tail_js(mut jg: JsGen, blk: Block, indent: u32, mut out
 }
 
 priv fn replace_ox_ext_with_js(path: str) -> str {
-    if path.ends_with(".ox") {
-        let base: view str = path[0..path.len() - 3]
+    if path.ends_with(".oxi") {
+        let base: view str = path[0..path.len() - 4]
         "${base.to_owned()}.js"
     } else {
         "${path}.js"

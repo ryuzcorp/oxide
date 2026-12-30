@@ -11,11 +11,11 @@ priv fn print_usage() needs { std.sys.Stdio } {
         "Oxide v${OXIDE_VERSION} — explicit, unambiguous scripting language (oxide.build)\n\n"
     )
     print_out("Usage:\n")
-    print_out("  oxide run <file.ox> [args...]                  Compile to bytecode and execute main()\n")
+    print_out("  oxide run <file.oxi> [args...]                  Compile to bytecode and execute main()\n")
     print_out("  oxide build <path> [-o <out>] [--target <t>]   Build target: js (default) | blood | native\n")
-    print_out("  oxide js <path> [-o <out>] [--stdout] [--lib]  Transpile .ox to browser/Node ES module .js\n")
+    print_out("  oxide js <path> [-o <out>] [--stdout] [--lib]  Transpile .oxi to browser/Node ES module .js\n")
     print_out("  oxide check [--json] <path>                    Type, effect, exhaustiveness, and refinement check\n")
-    print_out("  oxide fmt [--check] <path>                     Format .ox files into canonical style\n")
+    print_out("  oxide fmt [--check] <path>                     Format .oxi files into canonical style\n")
     print_out("  oxide test <path>                              Execute top-level test blocks\n")
     print_out("  oxide --version                                Print version\n")
 }
@@ -43,7 +43,7 @@ priv fn collect_ox_files_rec(path: str, mut out: Vec<str>) needs { std.sys.Fs } 
                         }
                     },
                     .File => {
-                        if names[i].ends_with(".ox") {
+                        if names[i].ends_with(".oxi") {
                             out.push(child)
                         }
                     },
@@ -111,7 +111,7 @@ priv fn validate_main_entry(checked: CheckedProgram, file: str) -> Option<Diagno
 
 priv fn cmd_run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     if args.len() == 0 {
-        std.sys.Stdio.eprintln("oxide run: missing <file.ox> argument")
+        std.sys.Stdio.eprintln("oxide run: missing <file.oxi> argument")
         return 1
     }
     let file = args[0].clone()
@@ -167,7 +167,7 @@ priv fn cmd_check(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     }
     if paths.len() == 0 {
         if as_json {
-            let d = make_file_error("<cli>", "E0500", "Missing <path> argument for 'oxide check'", "Run 'oxide check <file.ox|dir>'")
+            let d = make_file_error("<cli>", "E0500", "Missing <path> argument for 'oxide check'", "Run 'oxide check <file.oxi|dir>'")
             print_out(format_diagnostics_json([move d]))
             print_out("\n")
         } else {
@@ -360,7 +360,7 @@ priv fn cmd_test(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.C
 
 priv fn cmd_build_blood(paths: [str], out_opt: Option<str>, to_stdout: bool, compile_native: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     if paths.len() != 1 {
-        std.sys.Stdio.eprintln("oxide build --target blood/native: pass exactly one entry .ox file")
+        std.sys.Stdio.eprintln("oxide build --target blood/native: pass exactly one entry .oxi file")
         return 1
     }
     let entry = paths[0].clone()
@@ -378,8 +378,8 @@ priv fn cmd_build_blood(paths: [str], out_opt: Option<str>, to_stdout: bool, com
     if !compile_native {
         let out_path = match out_opt {
             .Some(o) => o,
-            .None => if entry.ends_with(".ox") {
-                let stem: view str = entry[0..entry.len() - 3]
+            .None => if entry.ends_with(".oxi") {
+                let stem: view str = entry[0..entry.len() - 4]
                 "${stem.to_owned()}.blood"
             } else {
                 "${entry}.blood"
@@ -408,8 +408,8 @@ priv fn cmd_build_blood(paths: [str], out_opt: Option<str>, to_stdout: bool, com
     // `--target native`: materialize a temporary Blood package and invoke `blood build`
     let out_bin = match out_opt {
         .Some(o) => o,
-        .None => if entry.ends_with(".ox") {
-            let stem: view str = entry[0..entry.len() - 3]
+        .None => if entry.ends_with(".oxi") {
+            let stem: view str = entry[0..entry.len() - 4]
             stem.to_owned()
         } else {
             "${entry}.bin"
@@ -499,7 +499,7 @@ priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     }
 
     if paths.len() == 0 {
-        std.sys.Stdio.eprintln("oxide build: missing <file.ox|dir> argument")
+        std.sys.Stdio.eprintln("oxide build: missing <file.oxi|dir> argument")
         return 1
     }
 

@@ -47,10 +47,10 @@ check_parity() {
   passed=$((passed + 1))
 }
 
-check_parity "01_control_flow" "$ROOT/tests/conformance/01_control_flow.ox" 1
-check_parity "02_tco_and_lists" "$ROOT/tests/conformance/02_tco_and_lists.ox" 1
-check_parity "03_closure_effects" "$ROOT/tests/conformance/03_closure_effects.ox" 0
-check_parity "04_jsx_pascal_case" "$ROOT/tests/conformance/04_jsx_pascal_case.ox" 0
+check_parity "01_control_flow" "$ROOT/tests/conformance/01_control_flow.oxi" 1
+check_parity "02_tco_and_lists" "$ROOT/tests/conformance/02_tco_and_lists.oxi" 1
+check_parity "03_closure_effects" "$ROOT/tests/conformance/03_closure_effects.oxi" 0
+check_parity "04_jsx_pascal_case" "$ROOT/tests/conformance/04_jsx_pascal_case.oxi" 0
 
 echo ""
 echo "ok: $passed conformance suite(s) matched across targets!"

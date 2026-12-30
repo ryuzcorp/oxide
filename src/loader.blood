@@ -51,7 +51,7 @@ priv fn join_import_rel_path(segs: [str]) -> str {
         }
         out.push(segs[i])
     }
-    out.push(".ox")
+    out.push(".oxi")
     out
 }
 
@@ -173,9 +173,9 @@ priv fn load_file_dfs(
         std.Malformed { at } => {
             let msg = "File '${display_path}' contains invalid UTF-8 at byte ${at}"
             if import_span is .Some(sp) {
-                st.diags.push(make_error(st.sm, "E0100", sp, msg, "Encode all Oxide (.ox) source files in valid UTF-8"))
+                st.diags.push(make_error(st.sm, "E0100", sp, msg, "Encode all Oxide (.oxi) source files in valid UTF-8"))
             } else {
-                st.diags.push(make_file_error(display_path, "E0100", msg, "Encode all Oxide (.ox) source files in valid UTF-8"))
+                st.diags.push(make_file_error(display_path, "E0100", msg, "Encode all Oxide (.oxi) source files in valid UTF-8"))
             }
             .None
         },

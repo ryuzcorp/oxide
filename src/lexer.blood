@@ -679,7 +679,7 @@ pub fn lex_with_offset(
                 "E0100",
                 sp,
                 "Invalid UTF-8 byte sequence at offset ${at}",
-                "Encode all Oxide (.ox) source files in valid UTF-8",
+                "Encode all Oxide (.oxi) source files in valid UTF-8",
             ))
             false
         },
