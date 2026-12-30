@@ -1884,6 +1884,28 @@ pub fn resolve_untyped_js_module(start_dir: str, spec: str) -> Option<Option<str
         let none_path: Option<str> = .None
         return .Some(none_path)
     }
+    if spec.ends_with("?raw") {
+        let base_v: view str = spec[0..spec.len() - 4]
+        let base = base_v.to_owned()
+        let target = if base.starts_with("./") || base.starts_with("../") || base.starts_with("/") {
+            std.path.normalize(std.path.join(start_dir, base))
+        } else {
+            base
+        }
+        if (try { std.sys.Fs.exists(target)? } catch { _ => false }) {
+            let none_path: Option<str> = .None
+            return .Some(none_path)
+        }
+        return .None
+    }
+    if spec.ends_with(".css") && (spec.starts_with("./") || spec.starts_with("../") || spec.starts_with("/")) {
+        let target = std.path.normalize(std.path.join(start_dir, spec))
+        if (try { std.sys.Fs.exists(target)? } catch { _ => false }) {
+            let none_path: Option<str> = .None
+            return .Some(none_path)
+        }
+        return .None
+    }
     if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with("/") {
         if resolve_local_js_canon_path(start_dir, spec) is .Some(canon_js) {
             return .Some(.Some(canon_js))

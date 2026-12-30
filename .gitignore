@@ -7,7 +7,9 @@ node_modules/
 # Generated website build outputs
 web/dist/
 web/src/app.js
+web/src/docs_app.js
 web/src/editor_core.js
+web/src/examples.js
 web/src/highlight.js
 web/src/repl_core.js
 web/public/*.wasm

@@ -160,6 +160,202 @@ pub fn format_diag_ansi(code: String, message: String, file: String, line: Int, 
   }
 }
 
+pub fn fmt_ready(size_mb: String) -> String {
+  "[38;2;52;211;153mready[0m [38;2;139;147;166moxide.wasm (${size_mb} MB) — type [0m:help[38;2;139;147;166m for commands[0m"
+}
+
+pub fn fmt_load_error(err: String) -> String {
+  "[38;2;248;113;113merror:[0m failed to load oxide.wasm: ${err}"
+}
+
+pub fn fmt_cause(kind: String, msg: String) -> String {
+  let k = case kind == "" {
+    True -> "error"
+    False -> kind
+  }
+  "[38;2;248;113;113mcause[${k}]:[0m ${msg}"
+}
+
+pub fn fmt_eval_status(kind: String, value: String, ms: String) -> String {
+  case kind {
+    "def" -> "[38;2;52;211;153mdefined[0m [38;2;139;147;166m(${ms} ms)[0m"
+    "let" -> {
+      let vpart = case value == "" {
+        True -> ""
+        False -> " [38;2;251;191;36m${value}[0m"
+      }
+      "[38;2;52;211;153mbound[0m${vpart} [38;2;139;147;166m(${ms} ms)[0m"
+    }
+    "expr" -> "[38;2;96;165;250m=>[0m [38;2;251;191;36m${value}[0m [38;2;139;147;166m(${ms} ms)[0m"
+    _ -> ""
+  }
+}
+
+pub fn fmt_run_ok(ms: String) -> String {
+  "[38;2;52;211;153mok[0m [38;2;139;147;166m(${ms} ms)[0m"
+}
+
+pub fn fmt_check_ok() -> String {
+  "[38;2;52;211;153mok:[0m no errors"
+}
+
+pub fn fmt_loaded() -> String {
+  "[38;2;52;211;153mloaded[0m editor definitions into REPL session."
+}
+
+pub fn fmt_no_defs() -> String {
+  "[38;2;139;147;166mno top-level definitions found in editor.[0m"
+}
+
+pub fn fmt_session_reset() -> String {
+  "[38;2;139;147;166msession reset.[0m"
+}
+
+pub fn fmt_empty_session() -> String {
+  "[38;2;139;147;166m(empty session)[0m"
+}
+
+pub fn fmt_section_header(label: String) -> String {
+  "[38;2;96;165;250m// ${label}[0m"
+}
+
+pub fn fmt_unknown_cmd(cmd: String) -> String {
+  "[38;2;248;113;113munknown command:[0m ${cmd} (try :help)"
+}
+
+pub fn fmt_wasm_error(err: String) -> String {
+  "[38;2;248;113;113mwasm error:[0m ${err}"
+}
+
+pub fn fmt_red_line(line: String) -> String {
+  "[38;2;248;113;113m${line}[0m"
+}
+
+pub fn fmt_muted_line(line: String) -> String {
+  "[38;2;139;147;166m${line}[0m"
+}
+
+pub fn fmt_redraw(is_cont: Bool, line: String, cursor: Int) -> String {
+  let pr = case is_cont {
+    True -> prompt_cont()
+    False -> prompt_main()
+  }
+  let col = 5 + cursor + 1
+  "\r[2K${pr}${line}[${col}G"
+}
+
+pub fn line_insert(line: String, cursor: Int, text: String) -> String {
+  let left = string.slice(line, 0, cursor)
+  let right = string.slice(line, cursor, string.len(line))
+  "${left}${text}${right}"
+}
+
+pub fn line_delete_left(line: String, cursor: Int) -> String {
+  case cursor <= 0 {
+    True -> line
+    False -> {
+      let left = string.slice(line, 0, cursor - 1)
+      let right = string.slice(line, cursor, string.len(line))
+      "${left}${right}"
+    }
+  }
+}
+
+pub fn line_delete_right(line: String, cursor: Int) -> String {
+  let n = string.len(line)
+  case cursor >= n {
+    True -> line
+    False -> {
+      let left = string.slice(line, 0, cursor)
+      let right = string.slice(line, cursor + 1, n)
+      "${left}${right}"
+    }
+  }
+}
+
+fn char_at(gs: List(String), idx: Int) -> String {
+  case gs {
+    [] -> ""
+    [c, ..rest] -> case idx <= 0 {
+      True -> c
+      False -> char_at(rest, idx - 1)
+    }
+  }
+}
+
+fn find_word_start_skip_sp(gs: List(String), idx: Int) -> Int {
+  case idx <= 0 {
+    True -> 0
+    False -> case char_at(gs, idx - 1) == " " {
+      True -> find_word_start_skip_sp(gs, idx - 1)
+      False -> find_word_start_word(gs, idx)
+    }
+  }
+}
+
+fn find_word_start_word(gs: List(String), idx: Int) -> Int {
+  case idx <= 0 {
+    True -> 0
+    False -> case char_at(gs, idx - 1) != " " {
+      True -> find_word_start_word(gs, idx - 1)
+      False -> idx
+    }
+  }
+}
+
+pub fn word_start_left(line: String, cursor: Int) -> Int {
+  find_word_start_skip_sp(string.to_graphemes(line), cursor)
+}
+
+pub type MetaParts {
+  MetaParts(String, String)
+}
+
+fn split_space_loop(gs: List(String), acc: String) -> MetaParts {
+  case gs {
+    [] -> .MetaParts(acc, "")
+    [c, ..rest] if c == " " -> .MetaParts(acc, string.trim(string.join(rest, "")))
+    [c, ..rest] -> split_space_loop(rest, acc + c)
+  }
+}
+
+pub fn split_meta_command(cmd_line: String) -> MetaParts {
+  split_space_loop(string.to_graphemes(string.trim(cmd_line)), "")
+}
+
+pub fn meta_command_name(cmd_line: String) -> String {
+  let .MetaParts(c, _a) = split_meta_command(cmd_line)
+  c
+}
+
+pub fn meta_command_arg(cmd_line: String) -> String {
+  let .MetaParts(_c, a) = split_meta_command(cmd_line)
+  a
+}
+
+pub fn wrap_js_snippet(defs: String, stmts: String, expr_arg: String) -> String {
+  "${defs}\npub fn main() -> Nil {\n${stmts}\n  ${expr_arg}\n  Nil\n}\n"
+}
+
+fn drop_n(xs: List(String), n: Int) -> List(String) {
+  case n <= 0 {
+    True -> xs
+    False -> case xs {
+      [] -> []
+      [_, ..rest] -> drop_n(rest, n - 1)
+    }
+  }
+}
+
+pub fn tail_lines(text: String, max_lines: Int) -> String {
+  let lines = string.split(string.trim(text), "\n")
+  let n = list.len(lines)
+  case n <= max_lines {
+    True -> string.join(lines, "\n")
+    False -> string.join(drop_n(lines, n - max_lines), "\n")
+  }
+}
+
 test "needs_more_input detects unclosed blocks, strings, and trailing pipes" {
   assert needs_more_input("fn f(x: Int) -> Int {") == True
   assert needs_more_input("fn f(x: Int) -> Int { x }") == False
@@ -186,4 +382,14 @@ test "repl banner and help text come from Oxide" {
   assert string.contains(repl_help_text(), ":load")
   assert is_meta_command("  :help") == True
   assert is_meta_command("1 + 2") == False
+}
+
+test "repl line editing and meta command helpers" {
+  assert line_insert("ab", 1, "X") == "aXb"
+  assert line_delete_left("abc", 2) == "ac"
+  assert line_delete_right("abc", 1) == "ac"
+  assert word_start_left("hello  world", 12) == 7
+  assert meta_command_name(":js 1 + 2") == ":js"
+  assert meta_command_arg(":js 1 + 2") == "1 + 2"
+  assert tail_lines("a\nb\nc\nd", 2) == "c\nd"
 }

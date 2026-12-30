@@ -45,8 +45,8 @@ jobs:
       - name: Format, check, test examples & conformance
         run: |
           ./bin/oxide fmt --check examples tests/conformance web/src
-          ./bin/oxide check examples tests/conformance web/src/app.oxi web/src/repl_core.oxi
-          ./bin/oxide test examples web/src/highlight.oxi web/src/repl_core.oxi web/src/editor_core.oxi
+          ./bin/oxide check examples tests/conformance web/src/app.oxi web/src/docs_app.oxi web/src/repl_core.oxi
+          ./bin/oxide test examples web/src/highlight.oxi web/src/repl_core.oxi web/src/editor_core.oxi web/src/docs_app.oxi
           ./scripts/conformance.sh
 
       - name: Build playground & REPL site

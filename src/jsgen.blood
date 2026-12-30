@@ -2031,7 +2031,13 @@ pub fn transpile_program_js(
                         .Some(canon_js) => compute_js_rel_import(js_paths[m_i], canon_js),
                         .None => spec.clone(),
                     }
-                    code.push("import * as ${js_alias} from ${std.json.encode<str>(emit_spec)};\n")
+                    if spec.ends_with(".css") {
+                        code.push("import ${std.json.encode<str>(emit_spec)};\n")
+                    } else if spec.ends_with("?raw") {
+                        code.push("import ${js_alias} from ${std.json.encode<str>(emit_spec)};\n")
+                    } else {
+                        code.push("import * as ${js_alias} from ${std.json.encode<str>(emit_spec)};\n")
+                    }
                     has_imports = true
                 }
             }

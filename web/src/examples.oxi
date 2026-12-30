@@ -1,0 +1,42 @@
+// Playground example catalog — directly imports raw .oxi source files via Vite `?raw`.
+import "../../examples/hello.oxi?raw" as hello_src
+import "../../examples/ports.oxi?raw" as ports_src
+import "../../examples/counter.oxi?raw" as counter_src
+import "../../examples/frontend.oxi?raw" as frontend_src
+import "../../examples/effect_stdlib.oxi?raw" as effect_stdlib_src
+
+pub type Example {
+  Example(String, String, String, String)
+}
+
+pub fn all() -> List(Example) {
+  [.Example("hello", "hello.oxi", "Sum types, exhaustive case, guards, Console effect, 100k tail recursion", hello_src), .Example("ports", "ports.oxi", "Refined types (where/.check), fails/try/?, provide mocks, effect polymorphism", ports_src), .Example("counter", "counter.oxi", "Renderer-less Elm-style UI with JSX, SSR HTML, and JSON scene trees", counter_src), .Example("frontend", "frontend.oxi", "Typed JSX components, immutable URL API, FakeLocation & FakeStorage", frontend_src), .Example("effect_stdlib", "effect_stdlib.oxi", "Redacted, Duration, Schedule, Retry, Resource, Config, Schema", effect_stdlib_src)]
+}
+
+fn find_loop(xs: List(Example), id: String, fallback: Example) -> Example {
+  case xs {
+    [] -> fallback
+    [ex, ..rest] -> {
+      let .Example(eid, _lbl, _desc, _code) = ex
+      case eid == id {
+        True -> ex
+        False -> find_loop(rest, id, fallback)
+      }
+    }
+  }
+}
+
+pub fn code_by_id(id: String) -> String {
+  let items = all()
+  case items {
+    [] -> ""
+    [first, .._rest] -> {
+      let .Example(_eid, _lbl, _desc, code) = find_loop(items, id, first)
+      code
+    }
+  }
+}
+
+pub fn default_code() -> String {
+  code_by_id("hello")
+}

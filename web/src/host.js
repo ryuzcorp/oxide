@@ -7,27 +7,19 @@ import * as stylex from "@stylexjs/stylex";
 import { alert, alertDescription, alertTitle } from "coatx/alert";
 import { badge } from "coatx/badge";
 import { button } from "coatx/button";
-import { buttonGroup } from "coatx/button-group";
-import { empty, emptyDescription, emptyHeader, emptyTitle } from "coatx/empty";
-import { kbd } from "coatx/kbd";
-import { nativeSelect, nativeSelectIcon, nativeSelectWrapper } from "coatx/native-select";
-import {
-  navigationMenu,
-  navigationMenuItem,
-  navigationMenuLink,
-  navigationMenuList,
-} from "coatx/navigation-menu";
+import { empty } from "coatx/empty";
+import { nativeSelect } from "coatx/native-select";
+import { navigationMenu, navigationMenuLink } from "coatx/navigation-menu";
 import {
   resizableHandle,
   resizableHandleGrip,
   resizablePanel,
   resizablePanelGroup,
 } from "coatx/resizable";
-import { scrollArea, scrollAreaViewport } from "coatx/scroll-area";
+import { scrollArea } from "coatx/scroll-area";
 import { separator } from "coatx/separator";
 import { tabsList, tabsPanel, tabsTab } from "coatx/tabs";
 import { theme, themeVars } from "coatx/themes.stylex";
-import { EXAMPLES } from "./examples";
 import { OxideRuntime } from "./oxide";
 import { OxideRepl } from "./repl";
 import { ui } from "./styles.stylex";
@@ -48,30 +40,20 @@ const CLS_MAP = {
   brand: () => sx(ui.brand),
   wordmark: () => sx(ui.wordmark),
   nav_root: () => cx(navigationMenu(), sx(ui.hideMobile)),
-  nav_list: () => navigationMenuList(),
-  nav_item: () => navigationMenuItem(),
   nav_link_active: () => cx(navigationMenuLink({ active: true }), sx(ui.navMenuLink, ui.navMenuLinkActive)),
   nav_link_idle: () => cx(navigationMenuLink({ active: false }), sx(ui.navMenuLink)),
   toolbar: () => sx(ui.toolbar),
   toolbar_actions: () => sx(ui.toolbarActions),
-  btn_group: () => buttonGroup(),
   sep_v: () => cx(separator({ orientation: "vertical" }), sx(ui.sepNav)),
-  select_wrap: () => nativeSelectWrapper(),
   select: () => cx(nativeSelect({ size: "sm" }), sx(ui.selectCompact)),
-  select_icon: () => nativeSelectIcon(),
   btn_run: () => button({ variant: "default", size: "sm" }),
   btn_quiet: () => button({ variant: "ghost", size: "sm" }),
-  btn_outline: () => button({ variant: "outline", size: "sm" }),
   btn_mini: () => cx(button({ variant: "ghost", size: "xs" }), sx(ui.replCmdBtn)),
   badge_secondary: () => badge({ variant: "secondary" }),
   badge_success: () => badge({ variant: "success" }),
   badge_error: () => badge({ variant: "destructive" }),
   empty_root: () => cx(empty(), sx(ui.emptyCompact)),
-  empty_header: () => emptyHeader(),
-  empty_title: () => emptyTitle(),
-  empty_desc: () => emptyDescription(),
   scroll_area: () => cx(scrollArea(), sx(ui.scrollFill)),
-  scroll_viewport: () => scrollAreaViewport(),
   workspace: () => sx(ui.workspace),
   upper_pane: () => cx(resizablePanelGroup({ direction: "horizontal" }), sx(ui.upperPane)),
   editor_pane: () => cx(resizablePanel(), sx(ui.pane, ui.editorPane)),
@@ -81,7 +63,6 @@ const CLS_MAP = {
   splitter_v_drag: () => cx(resizableHandle({ direction: "horizontal", dragging: true }), sx(ui.splitterHitV, ui.splitterDragging)),
   splitter_h: () => cx(resizableHandle({ direction: "vertical" }), sx(ui.splitterHitH)),
   splitter_h_drag: () => cx(resizableHandle({ direction: "vertical", dragging: true }), sx(ui.splitterHitH, ui.splitterDragging)),
-  grip_v: () => resizableHandleGrip({ direction: "horizontal" }),
   grip_h: () => resizableHandleGrip({ direction: "vertical" }),
   pane_header: () => sx(ui.paneHeader),
   pane_title: () => sx(ui.paneTitle),
@@ -90,7 +71,6 @@ const CLS_MAP = {
   pane_meta: () => sx(ui.paneMeta),
   pane_meta_desktop: () => sx(ui.paneMeta, ui.hideMobile),
   pane_actions: () => sx(ui.paneActions),
-  kbd: () => kbd(),
   editor_body: () => sx(ui.editorBody),
   gutter: () => sx(ui.gutter),
   gutter_line: () => sx(ui.gutterLine),
@@ -103,22 +83,17 @@ const CLS_MAP = {
   tab_active: () => cx(tabsTab({ variant: "line", selected: true }), sx(ui.tabTriggerCompact)),
   tab_idle: () => cx(tabsTab({ variant: "line", selected: false }), sx(ui.tabTriggerCompact)),
   tab_badge: () => cx(badge({ variant: "destructive" }), sx(ui.tabBadge)),
-  result_body: () => sx(ui.resultBody),
   panel_active: () => cx(tabsPanel(), sx(ui.panelActive)),
   panel_hidden: () => cx(tabsPanel(), sx(ui.panelHidden)),
   output_view: () => sx(ui.outputView),
   js_view: () => sx(ui.jsView),
   diag_list: () => sx(ui.diagList),
-  diag_ok: () => alert({ variant: "success" }),
   diag_card: () => cx(alert({ variant: "destructive" }), sx(ui.diagClickable)),
   diag_header: () => sx(ui.diagHeader),
   diag_hint: () => sx(ui.diagHint),
-  alert_title: () => alertTitle(),
-  alert_desc: () => alertDescription(),
   muted: () => sx(ui.muted),
   ok_text: () => sx(ui.okText),
   err_text: () => sx(ui.errText),
-  status_ok: () => sx(ui.statusHead, ui.okText),
   status_err: () => sx(ui.statusHead, ui.errText),
   test_row: () => sx(ui.testRow),
   test_err_detail: () => sx(ui.testErrDetail),
@@ -150,13 +125,7 @@ export function set_code_ref(code) { editorCodeRef = String(code); return null; 
 export function editor_flex_style() { return splitVStyle; }
 export function upper_flex_style() { return splitHStyle; }
 
-// Examples (raw .oxi files loaded by Vite ?raw)
-export function example_count() { return EXAMPLES.length; }
-export function example_id(i) { return EXAMPLES[i]?.id ?? "hello"; }
-export function example_label(i) { return EXAMPLES[i]?.label ?? ""; }
-export function example_desc(i) { return EXAMPLES[i]?.description ?? ""; }
-export function example_code(id) { return (EXAMPLES.find((e) => e.id === id) ?? EXAMPLES[0]).code; }
-export function default_code() {
+export function initial_code(fallback) {
   try {
     const prefill = localStorage.getItem("oxide.playground.prefill");
     if (prefill && prefill.trim()) {
@@ -164,7 +133,7 @@ export function default_code() {
       return prefill;
     }
   } catch { /* ignore */ }
-  return EXAMPLES[0].code;
+  return String(fallback);
 }
 
 // WASM bindings (returns raw JSON strings decoded in Oxide)

@@ -2861,6 +2861,12 @@ priv fn Checker.check_expr(
                     was_polymorphic_call: false,
                 }
             }
+            if ck.mod_scopes[m].imported_npm.get_cloned(name) is .Some(pkg_spec) {
+                if pkg_spec.ends_with("?raw") {
+                    ck.ident_resolutions.insert(expr.id, .Local)
+                    return CheckResult { ty: .Str, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+            }
             // Ambient global variable from `.d.ts` (`location`, `document`, `crypto`, `performance`, `navigator`, `history`, `window`)
             if ck.dts.global_vars.get_cloned(name) is .Some(gprop) {
                 let req_eff = ambient_var_required_effect(name)

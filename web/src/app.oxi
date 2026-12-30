@@ -3,12 +3,17 @@
 // pure-Oxide `editor_core.oxi` (ported from `shedit`), pure-Oxide `highlight.oxi`,
 // `schema.*` JSON decoding, and `coatx` UI components (navigation-menu, button-group,
 // separator, native-select, tabs, alert, empty, badge, kbd, resizable, scroll-area).
+import "./base.css" as _base_css
 import "./host.js" as host
 import editor_core
+import examples
 import highlight
 import "coatx/alert" as cx_alert
+import "coatx/empty" as cx_empty
 import "coatx/native-select" as cx_sel
+import "coatx/navigation-menu" as cx_nav
 import "coatx/resizable" as cx_res
+import "coatx/scroll-area" as cx_sa
 
 pub type DiagItem {
   DiagItem(String, String, String, Int, Int, String)
@@ -269,15 +274,13 @@ fn build_gutter(idx: Int, total: Int, active_line: Int, diags: List(DiagItem), a
   }
 }
 
-fn build_options(idx: Int, count: Int, acc: List(View)) -> List(View) {
-  case idx >= count {
-    True -> list.reverse(acc)
-    False -> {
-      let id = host.example_id(idx)
-      let label = host.example_label(idx)
-      let desc = host.example_desc(idx)
+fn build_options(items: List(examples.Example), acc: List(View)) -> List(View) {
+  case items {
+    [] -> list.reverse(acc)
+    [ex, ..rest] -> {
+      let .Example(id, label, desc, _code) = ex
       let opt = <option value={id} title={desc}>{label}</option>
-      build_options(idx + 1, count, [opt, ..acc])
+      build_options(rest, [opt, ..acc])
     }
   }
 }
@@ -333,9 +336,9 @@ fn build_test_rows(items: List(TestItem), acc: List(View)) -> List(View) {
 
 fn empty_panel(title: String, desc: String) -> View {
   <div class={host.cls("empty_root")}>
-    <div class={host.cls("empty_header")}>
-      <div class={host.cls("empty_title")}>{title}</div>
-      <div class={host.cls("empty_desc")}>{desc}</div>
+    <div class={cx_empty.empty_header()}>
+      <div class={cx_empty.empty_title()}>{title}</div>
+      <div class={cx_empty.empty_description()}>{desc}</div>
     </div>
   </div>
 }
@@ -497,7 +500,7 @@ fn chevron_icon() -> View {
 }
 
 pub fn initial_model(theme_mode: String) -> AppModel {
-  let code = host.default_code()
+  let code = host.initial_code(examples.default_code())
   host.set_code_ref(code)
   .AppModel(theme_mode, "hello", code, "output", "Loading…", False, .OutIdle("Loading runtime…"), [], "", "[]", "", "", "", "loading", False, .CursorPos(1, 1))
 }
@@ -513,7 +516,7 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel {
     .SessionUpdated(meta) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, meta, wasm_state, copied, cursor)
     .CursorMoved(ln, col) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, .CursorPos(ln, col))
     .SelectExample(next_ex) -> {
-      let next_code = host.example_code(next_ex)
+      let next_code = examples.code_by_id(next_ex)
       host.set_code_ref(next_code)
       let base = .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied, .CursorPos(1, 1))
       case wasm_ready {
@@ -681,7 +684,6 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
     True -> False
     False -> True
   }
-  let ex_count = float.round(host.example_count())
   let diag_content = case diag_count == 0 {
     True -> empty_panel("No errors", "Types, effects, exhaustiveness, and refinements verified.")
     False -> <>{..build_diag_cards(diags, [])}</>
@@ -709,14 +711,14 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
           <span class={host.cls("wordmark")}>{"oxide"}</span>
         </a>
         <nav class={host.cls("nav_root")} aria-label="Primary">
-          <ul class={host.cls("nav_list")}>
-            <li class={host.cls("nav_item")}>
+          <ul class={cx_nav.navigation_menu_list()}>
+            <li class={cx_nav.navigation_menu_item()}>
               <a class={host.cls("nav_link_active")} href="./" aria-current="page">{"Playground"}</a>
             </li>
-            <li class={host.cls("nav_item")}>
+            <li class={cx_nav.navigation_menu_item()}>
               <a class={host.cls("nav_link_idle")} href="./docs/">{"Docs"}</a>
             </li>
-            <li class={host.cls("nav_item")}>
+            <li class={cx_nav.navigation_menu_item()}>
               <a class={host.cls("nav_link_idle")} href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">{"GitHub"}</a>
             </li>
           </ul>
@@ -727,7 +729,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
         <div class={cx_sel.native_select_wrapper()} title="Load an example program">
           <select id="example-select" aria-label="Example program" class={host.cls("select")} value={ex_id} on_change={fn(ev: Event) -> Nil {
             send(.SelectExample(ev.value))
-          }}>{..build_options(0, ex_count, [])}</select>
+          }}>{..build_options(examples.all(), [])}</select>
           <span class={cx_sel.native_select_icon()} aria-hidden="true">{chevron_icon()}</span>
         </div>
         <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
@@ -814,7 +816,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
             </div>
           </div>
           <div class={host.cls("scroll_area")}>
-            <div class={host.cls("scroll_viewport")}>
+            <div class={cx_sa.scroll_area_viewport()}>
               <div class={out_panel_cls} role="tabpanel">
                 <pre class={host.cls("output_view")}>{render_output_panel(out_view)}</pre>
               </div>
