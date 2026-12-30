@@ -1,0 +1,524 @@
+namespace oxide
+
+pub struct ScheduleObj {
+    pub kind: u8,         // 0=once, 1=recurs, 2=spaced, 3=exponential
+    pub max_attempts: i64,
+    pub base_ms: i64,
+    pub max_delay_ms: Option<i64>,
+}
+
+pub fn format_duration_ms(ms: i64) -> str {
+    if ms < 0 {
+        return "-${format_duration_ms(-ms)}"
+    }
+    if ms < 1000 {
+        return "${ms}ms"
+    }
+    if ms < 60_000 {
+        let secs = ms / 1000
+        let rem = ms % 1000
+        if rem == 0 {
+            return "${secs}s"
+        }
+        return "${secs}s ${rem}ms"
+    }
+    if ms < 3_600_000 {
+        let mins = ms / 60_000
+        let secs = (ms % 60_000) / 1000
+        if secs == 0 {
+            return "${mins}m"
+        }
+        return "${mins}m ${secs}s"
+    }
+    let hrs = ms / 3_600_000
+    let mins = (ms % 3_600_000) / 60_000
+    if mins == 0 {
+        return "${hrs}h"
+    }
+    "${hrs}h ${mins}m"
+}
+
+pub fn schedule_delay_ms(s: ScheduleObj, attempt_idx: i64) -> i64 {
+    let raw: i64 = match s.kind {
+        0 => 0,
+        1 => 0,
+        2 => s.base_ms,
+        3 => {
+            let d = s.base_ms
+            let k: i64 = 0
+            while k < attempt_idx {
+                if d > 4_000_000_000_000_000i64 {
+                    break
+                }
+                d = d * 2
+                k = k + 1
+            }
+            d
+        },
+        _ => 0,
+    }
+    match s.max_delay_ms {
+        .Some(cap) => if raw > cap { cap } else { raw },
+        .None => raw,
+    }
+}
+
+pub fn Vm.make_parse_error(mut vm: Vm, msg: str) -> Value {
+    let sv = vm.alloc_str(msg)
+    vm.alloc_variant(5, [sv]) // ParseError tag_id = 5
+}
+
+pub fn Vm.alloc_schedule(mut vm: Vm, move s: ScheduleObj) -> Value {
+    let id = vm.schedules.len().to_u32()
+    vm.schedules.push(move s)
+    .Schedule(id)
+}
+
+priv fn parse_config_bool(raw: str) -> Option<bool> {
+    let s = raw.trim()
+    if s == "true" || s == "TRUE" || s == "True" || s == "1" || s == "yes" || s == "YES" || s == "on" {
+        return .Some(true)
+    }
+    if s == "false" || s == "FALSE" || s == "False" || s == "0" || s == "no" || s == "NO" || s == "off" {
+        return .Some(false)
+    }
+    .None
+}
+
+priv fn Vm.decode_json_str_val(mut vm: Vm, jv: Value) -> Option<str> {
+    if jv is .Variant(vid) {
+        let vo = vm.variants[vid.to_u64()]
+        if vo.tag_id == 10 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Str(sid) {
+                return .Some(vm.get_str(sid))
+            }
+        }
+    }
+    .None
+}
+
+priv fn Vm.decode_json_float_val(vm: Vm, jv: Value) -> Option<f64> {
+    if jv is .Variant(vid) {
+        let vo = vm.variants[vid.to_u64()]
+        if vo.tag_id == 9 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Float(f) {
+                return .Some(f)
+            }
+        }
+    }
+    .None
+}
+
+priv fn Vm.decode_json_bool_val(vm: Vm, jv: Value) -> Option<bool> {
+    if jv is .Variant(vid) {
+        let vo = vm.variants[vid.to_u64()]
+        if vo.tag_id == 8 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Bool(b) {
+                return .Some(b)
+            }
+        }
+    }
+    .None
+}
+
+priv fn Vm.decode_json_field_opt(mut vm: Vm, jv: Value, fname: str) -> Result<Option<Value>, str> {
+    if jv is .Variant(vid) {
+        let vo = vm.variants[vid.to_u64()]
+        if vo.tag_id == 12 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Map(mid) {
+                let entries = vm.maps[mid.to_u64()].entries.clone()
+                for i in 0..entries.len() {
+                    if entries[i].key is .Str(ks) {
+                        if vm.get_str(ks) == fname {
+                            return .Ok(.Some(entries[i].val))
+                        }
+                    }
+                }
+                return .Ok(.None)
+            }
+        }
+    }
+    .Err("expected JSON object when reading field '${fname}'")
+}
+
+pub fn Vm.exec_effect_builtin(
+    mut vm: Vm,
+    name: str,
+    args: [Value],
+) -> Option<StepOutcome> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    // FakeClock.step(start_ms, step_ms)
+    if name == "FakeClock.step" {
+        if (args[0] is .Int(start_ms)) && (args[1] is .Int(step_ms)) {
+            return .Some(.Done(vm.alloc_handler(.FakeClock { now_ms: start_ms, step_ms })))
+        }
+    }
+
+    // redacted.*
+    if name == "redacted.make" {
+        let id = vm.redacted_vals.len().to_u32()
+        vm.redacted_vals.push(args[0])
+        return .Some(.Done(.Redacted(id)))
+    }
+    if name == "redacted.value" {
+        if args[0] is .Redacted(rid) {
+            return .Some(.Done(vm.redacted_vals[rid.to_u64()]))
+        }
+    }
+    if name == "redacted.map" {
+        if args[0] is .Redacted(rid) {
+            let inner = vm.redacted_vals[rid.to_u64()]
+            return match vm.invoke_reentrant(args[1], [inner]) {
+                .Done(v) => {
+                    let nid = vm.redacted_vals.len().to_u32()
+                    vm.redacted_vals.push(v)
+                    .Some(.Done(.Redacted(nid)))
+                },
+                other => .Some(other),
+            }
+        }
+    }
+
+    // duration.*
+    if name == "duration.zero" { return .Some(.Done(.Duration(0))) }
+    if name == "duration.millis" {
+        if args[0] is .Int(n) { return .Some(.Done(.Duration(n))) }
+    }
+    if name == "duration.seconds" {
+        if args[0] is .Int(n) { return .Some(.Done(.Duration(n * 1000))) }
+    }
+    if name == "duration.minutes" {
+        if args[0] is .Int(n) { return .Some(.Done(.Duration(n * 60_000))) }
+    }
+    if name == "duration.hours" {
+        if args[0] is .Int(n) { return .Some(.Done(.Duration(n * 3_600_000))) }
+    }
+    if name == "duration.to_millis" {
+        if args[0] is .Duration(ms) { return .Some(.Done(.Int(ms))) }
+    }
+    if name == "duration.to_seconds" {
+        if args[0] is .Duration(ms) { return .Some(.Done(.Float(ms.to_f64() / 1000.0))) }
+    }
+    if name == "duration.add" {
+        if (args[0] is .Duration(a)) && (args[1] is .Duration(b)) { return .Some(.Done(.Duration(a + b))) }
+    }
+    if name == "duration.min" {
+        if (args[0] is .Duration(a)) && (args[1] is .Duration(b)) {
+            return .Some(.Done(.Duration(if a < b { a } else { b })))
+        }
+    }
+    if name == "duration.max" {
+        if (args[0] is .Duration(a)) && (args[1] is .Duration(b)) {
+            return .Some(.Done(.Duration(if a > b { a } else { b })))
+        }
+    }
+    if name == "duration.format" {
+        if args[0] is .Duration(ms) {
+            return .Some(.Done(vm.alloc_str(format_duration_ms(ms))))
+        }
+    }
+
+    // schedule.*
+    if name == "schedule.once" {
+        return .Some(.Done(vm.alloc_schedule(ScheduleObj { kind: 0, max_attempts: 1, base_ms: 0, max_delay_ms: .None })))
+    }
+    if name == "schedule.recurs" {
+        if args[0] is .Int(n) {
+            let tries = if n < 0 { 1 } else { n + 1 }
+            return .Some(.Done(vm.alloc_schedule(ScheduleObj { kind: 1, max_attempts: tries, base_ms: 0, max_delay_ms: .None })))
+        }
+    }
+    if name == "schedule.spaced" {
+        if args[0] is .Duration(ms) {
+            return .Some(.Done(vm.alloc_schedule(ScheduleObj { kind: 2, max_attempts: 3, base_ms: ms, max_delay_ms: .None })))
+        }
+    }
+    if name == "schedule.exponential" {
+        if args[0] is .Duration(ms) {
+            return .Some(.Done(vm.alloc_schedule(ScheduleObj { kind: 3, max_attempts: 3, base_ms: ms, max_delay_ms: .None })))
+        }
+    }
+    if name == "schedule.max_attempts" {
+        if (args[0] is .Schedule(sid)) && (args[1] is .Int(n)) {
+            let old = vm.schedules[sid.to_u64()]
+            let cap = if n < 1 { 1 } else { n }
+            return .Some(.Done(vm.alloc_schedule(ScheduleObj { max_attempts: cap, ..old })))
+        }
+    }
+    if name == "schedule.max_delay" {
+        if (args[0] is .Schedule(sid)) && (args[1] is .Duration(ms)) {
+            let old = vm.schedules[sid.to_u64()]
+            return .Some(.Done(vm.alloc_schedule(ScheduleObj { max_delay_ms: .Some(ms), ..old })))
+        }
+    }
+    if name == "schedule.delays" {
+        if args[0] is .Schedule(sid) {
+            let s = vm.schedules[sid.to_u64()]
+            let out: Vec<Value> = []
+            let retries = if s.max_attempts > 1 { s.max_attempts - 1 } else { 0 }
+            let i: i64 = 0
+            while i < retries {
+                out.push(.Duration(schedule_delay_ms(s, i)))
+                i = i + 1
+            }
+            return .Some(.Done(vm.vec_to_list(out)))
+        }
+    }
+
+    // retry.*
+    if name == "retry.run" || name == "retry.with_fallback" {
+        if args[0] is .Schedule(sid) {
+            let s = vm.schedules[sid.to_u64()]
+            let thunk = args[1]
+            let attempt: i64 = 0
+            let last_err: Value = .Nil
+            while attempt < s.max_attempts {
+                // Touch Clock so `needs { Clock }` is exercised deterministically under FakeClock
+                let _ = vm.perform_effect("Clock", "now_ms", [])
+                match vm.invoke_reentrant(thunk, []) {
+                    .Done(ok_v) => return .Some(.Done(ok_v)),
+                    .Failed(err_v) => {
+                        last_err = err_v
+                        attempt = attempt + 1
+                    },
+                    .Trapped(msg) => return .Some(.Trapped(msg.clone())),
+                    .Continue => {
+                        attempt = attempt + 1
+                    },
+                }
+            }
+            if name == "retry.with_fallback" {
+                return .Some(.Done(args[2]))
+            }
+            return .Some(.Failed(last_err))
+        }
+    }
+
+    // resource.* (Scope / acquireRelease / ensuring)
+    if name == "resource.use" {
+        let acq = args[0]
+        let rel = args[1]
+        let body = args[2]
+        let res_v: Value = match vm.invoke_reentrant(acq, []) {
+            .Done(v) => v,
+            other => return .Some(other),
+        }
+        let body_out = vm.invoke_reentrant(body, [res_v])
+        match vm.invoke_reentrant(rel, [res_v]) {
+            .Trapped(msg) => return .Some(.Trapped(msg.clone())),
+            _ => {},
+        }
+        return .Some(body_out)
+    }
+    if name == "resource.ensuring" {
+        let fin = args[0]
+        let body = args[1]
+        let body_out = vm.invoke_reentrant(body, [])
+        match vm.invoke_reentrant(fin, []) {
+            .Trapped(msg) => return .Some(.Trapped(msg.clone())),
+            _ => {},
+        }
+        return .Some(body_out)
+    }
+
+    // config.* (typed Env loading)
+    if name.starts_with("config.") {
+        if name == "config.all_missing" {
+            if args[0] is .List(lid) {
+                let keys = vm.list_to_vec(lid)
+                let missing: Vec<Value> = []
+                for i in 0..keys.len() {
+                    if vm.perform_effect("Env", "get", [keys[i]]) is .Done(.Variant(vid)) {
+                        if vm.variants[vid.to_u64()].tag_id == 1 {
+                            missing.push(keys[i])
+                        }
+                    }
+                }
+                return .Some(.Done(vm.vec_to_list(missing)))
+            }
+        }
+        let key_s = vm.format_value(args[0])
+        let env_opt: Option<str> = match vm.perform_effect("Env", "get", [args[0]]) {
+            .Done(.Variant(vid)) => {
+                let vo = vm.variants[vid.to_u64()]
+                if vo.tag_id == 0 && vo.fields.len() == 1 {
+                    if vo.fields[0] is .Str(vs) { .Some(vm.get_str(vs)) } else { .None }
+                } else {
+                    .None
+                }
+            },
+            _ => .None,
+        }
+        if name == "config.string" {
+            return match env_opt {
+                .Some(s) => .Some(.Done(vm.alloc_str(s))),
+                .None => .Some(.Failed(vm.make_parse_error("missing env var '${key_s}'"))),
+            }
+        }
+        if name == "config.string_or" {
+            return match env_opt {
+                .Some(s) => .Some(.Done(vm.alloc_str(s))),
+                .None => .Some(.Done(args[1])),
+            }
+        }
+        if name == "config.redacted" {
+            return match env_opt {
+                .Some(s) => {
+                    let sv = vm.alloc_str(s)
+                    let id = vm.redacted_vals.len().to_u32()
+                    vm.redacted_vals.push(sv)
+                    .Some(.Done(.Redacted(id)))
+                },
+                .None => .Some(.Failed(vm.make_parse_error("missing secret env var '${key_s}'"))),
+            }
+        }
+        if name == "config.int" {
+            let .Some(raw) = env_opt else { return .Some(.Failed(vm.make_parse_error("missing env var '${key_s}'"))) }
+            let parsed: Option<i64> = try { .Some(std.num.parse_i64(raw.trim())?) } catch { _ => .None }
+            return match parsed {
+                .Some(n) => .Some(.Done(.Int(n))),
+                .None => .Some(.Failed(vm.make_parse_error("env var '${key_s}' is not an integer: '${raw}'"))),
+            }
+        }
+        if name == "config.int_or" {
+            return match env_opt {
+                .Some(raw) => {
+                    let parsed: Option<i64> = try { .Some(std.num.parse_i64(raw.trim())?) } catch { _ => .None }
+                    match parsed {
+                        .Some(n) => .Some(.Done(.Int(n))),
+                        .None => .Some(.Done(args[1])),
+                    }
+                },
+                .None => .Some(.Done(args[1])),
+            }
+        }
+        if name == "config.float" {
+            let .Some(raw) = env_opt else { return .Some(.Failed(vm.make_parse_error("missing env var '${key_s}'"))) }
+            let parsed: Option<f64> = try { .Some(std.num.parse_f64(raw.trim())?) } catch { _ => .None }
+            return match parsed {
+                .Some(f) => .Some(.Done(.Float(f))),
+                .None => .Some(.Failed(vm.make_parse_error("env var '${key_s}' is not a float: '${raw}'"))),
+            }
+        }
+        if name == "config.bool" {
+            let .Some(raw) = env_opt else { return .Some(.Failed(vm.make_parse_error("missing env var '${key_s}'"))) }
+            return match parse_config_bool(raw) {
+                .Some(b) => .Some(.Done(.Bool(b))),
+                .None => .Some(.Failed(vm.make_parse_error("env var '${key_s}' is not a bool: '${raw}'"))),
+            }
+        }
+    }
+
+    // schema.* (runtime JsonValue decoders & validators)
+    if name == "schema.string" {
+        return match vm.decode_json_str_val(args[0]) {
+            .Some(s) => .Some(.Done(vm.alloc_str(s))),
+            .None => .Some(.Failed(vm.make_parse_error("expected JSON string"))),
+        }
+    }
+    if name == "schema.int" {
+        return match vm.decode_json_float_val(args[0]) {
+            .Some(f) => {
+                let i = f.to_i64()
+                if i.to_f64() == f {
+                    .Some(.Done(.Int(i)))
+                } else {
+                    .Some(.Failed(vm.make_parse_error("expected JSON integer, got ${f}")))
+                }
+            },
+            .None => .Some(.Failed(vm.make_parse_error("expected JSON integer"))),
+        }
+    }
+    if name == "schema.float" {
+        return match vm.decode_json_float_val(args[0]) {
+            .Some(f) => .Some(.Done(.Float(f))),
+            .None => .Some(.Failed(vm.make_parse_error("expected JSON number"))),
+        }
+    }
+    if name == "schema.bool" {
+        return match vm.decode_json_bool_val(args[0]) {
+            .Some(b) => .Some(.Done(.Bool(b))),
+            .None => .Some(.Failed(vm.make_parse_error("expected JSON boolean"))),
+        }
+    }
+    if name == "schema.string_in_range" {
+        if (args[1] is .Int(min_l)) && (args[2] is .Int(max_l)) {
+            let .Some(s) = vm.decode_json_str_val(args[0]) else {
+                return .Some(.Failed(vm.make_parse_error("expected JSON string")))
+            }
+            let len_cp: i64 = 0
+            for _ in s.chars() { len_cp = len_cp + 1 }
+            if len_cp < min_l || len_cp > max_l {
+                return .Some(.Failed(vm.make_parse_error("string length ${len_cp} outside [${min_l}, ${max_l}]")))
+            }
+            return .Some(.Done(vm.alloc_str(s)))
+        }
+    }
+    if name == "schema.int_in_range" {
+        if (args[1] is .Int(min_v)) && (args[2] is .Int(max_v)) {
+            let .Some(f) = vm.decode_json_float_val(args[0]) else {
+                return .Some(.Failed(vm.make_parse_error("expected JSON integer")))
+            }
+            let i = f.to_i64()
+            if i.to_f64() != f {
+                return .Some(.Failed(vm.make_parse_error("expected JSON integer, got ${f}")))
+            }
+            if i < min_v || i > max_v {
+                return .Some(.Failed(vm.make_parse_error("integer ${i} outside [${min_v}, ${max_v}]")))
+            }
+            return .Some(.Done(.Int(i)))
+        }
+    }
+    if name == "schema.field" {
+        let fname = vm.format_value(args[1])
+        return match vm.decode_json_field_opt(args[0], fname) {
+            .Ok(.Some(fv)) => .Some(.Done(fv)),
+            .Ok(.None) => .Some(.Failed(vm.make_parse_error("missing JSON field '${fname}'"))),
+            .Err(msg) => .Some(.Failed(vm.make_parse_error(msg))),
+        }
+    }
+    if name == "schema.optional_field" {
+        let fname = vm.format_value(args[1])
+        return match vm.decode_json_field_opt(args[0], fname) {
+            .Ok(.Some(fv)) => {
+                // Treat JSON `null` as `.None`
+                if (fv is .Variant(vid)) && vm.variants[vid.to_u64()].tag_id == 7 {
+                    .Some(.Done(vm.make_none()))
+                } else {
+                    .Some(.Done(vm.make_some(fv)))
+                }
+            },
+            .Ok(.None) => .Some(.Done(vm.make_none())),
+            .Err(msg) => .Some(.Failed(vm.make_parse_error(msg))),
+        }
+    }
+    if name == "schema.list" {
+        if args[0] is .Variant(vid) {
+            let vo = vm.variants[vid.to_u64()]
+            if vo.tag_id == 11 && vo.fields.len() == 1 {
+                if vo.fields[0] is .List(lid) {
+                    let items = vm.list_to_vec(lid)
+                    let out: Vec<Value> = []
+                    for i in 0..items.len() {
+                        match vm.invoke_reentrant(args[1], [items[i]]) {
+                            .Done(dv) => out.push(dv),
+                            other => return .Some(other),
+                        }
+                    }
+                    return .Some(.Done(vm.vec_to_list(out)))
+                }
+            }
+        }
+        return .Some(.Failed(vm.make_parse_error("expected JSON array")))
+    }
+    if name == "schema.decode" {
+        if args[0] is .Str(sid) {
+            let raw = vm.get_str(sid)
+            let .Some(jv) = vm.parse_json_value(raw) else {
+                return .Some(.Failed(vm.make_parse_error("invalid JSON")))
+            }
+            return .Some(vm.invoke_reentrant(args[1], [jv]))
+        }
+    }
+
+    .None
+}

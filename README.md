@@ -4,7 +4,7 @@
 
 **An explicit, unambiguous scripting language built for humans and AI.**
 
-[Website](https://oxide.build) · [Get started](#get-started) · [Language Book](DOCS.md) · [Examples](#examples)
+[Website](https://oxide.build) · [Get started](#get-started) · [Language Book](DOCS.md) · [LLM docs](llms.txt) · [Examples](#examples)
 
 </div>
 
@@ -22,6 +22,7 @@ Oxide is a scripting language for servers, CLIs, and the browser. It runs on its
 - **Diagnostics as an API.** `oxide check --json` outputs structured errors with exact source spans and concrete fix hints.
 - **Renderer-less UI framework (Elm + `Renderer` effect).** Inspired by [Ilha](https://github.com/ilhajs/ilha), JSX produces a generic `View` tree (any lowercase tag, `key`, `Fragment`, `ui.raw`). `ui.mount` runs a single-slot Elm loop (`init`/`update`/`view`) over an explicit `Renderer` effect — swap in `WebRenderer`, `SsrRenderer`, `TestRenderer`, `JsonRenderer`, or your own Canvas / native desktop / mobile UI renderer with `provide`.
 - **Works with npm and `.d.ts`.** Import typed npm packages, untyped `.js`/`.mjs` files, or CDN ES modules. Oxide parses real TypeScript declarations (including `lib.dom.d.ts` and `@types/web`) directly.
+- **Reliability primitives from Effect.** Built-in `Redacted(a)`, `Duration`, `Schedule` + `retry` (`FakeClock.step`), `resource.use` / `resource.ensuring` cleanup scopes, typed `config` over `Env`, `schema` JSON decoders, and `cause[fail]` vs `cause[defect]` reporting.
 
 ## Get started
 
@@ -272,7 +273,7 @@ See the full **[Oxide Language Book (`DOCS.md`)](DOCS.md)** for the standard lib
 
 | Path | Contents |
 | --- | --- |
-| [`DOCS.md`](DOCS.md) | Complete single-file language book and reference |
+| [`DOCS.md`](DOCS.md), [`llms.txt`](llms.txt) | Complete language book and compact coding-agent reference |
 | [`examples/`](examples/) | Runnable `.ox` programs (`hello.ox`, `ports.ox`, `frontend.ox`, `modules/`) |
 | [`src/lexer.blood`](src/lexer.blood), [`src/parser.blood`](src/parser.blood), [`src/ast.blood`](src/ast.blood) | Lexer, parser, JSX, string imports, and spanned AST |
 | [`src/dts.blood`](src/dts.blood), [`src/dts_check.blood`](src/dts_check.blood) | TypeScript `.d.ts` parser, `node_modules` / `lib.dom.d.ts` resolver, and subtyping |

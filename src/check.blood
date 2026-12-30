@@ -313,8 +313,8 @@ priv fn register_prelude(mut ck: Checker) {
         },
     )
 
-    // UI / Web opaque & value types: VNode, View (= VNode), Html (= VNode), Node, Element, Event, URL, URLSearchParams, Response, JsonValue
-    let opaque_web_types = ["VNode", "Node", "Element", "Event", "URL", "URLSearchParams", "Response"]
+    // UI / Web / Effect-inspired opaque & value types: VNode, View, Html, Node, Element, Event, URL, URLSearchParams, Response, Duration, Schedule, Redacted(a), JsonValue
+    let opaque_web_types = ["VNode", "Node", "Element", "Event", "URL", "URLSearchParams", "Response", "Duration", "Schedule"]
     for i in 0..opaque_web_types.len() {
         let wname = opaque_web_types[i]
         ck.type_defs.insert(
@@ -332,6 +332,20 @@ priv fn register_prelude(mut ck: Checker) {
             },
         )
     }
+    ck.type_defs.insert(
+        "Redacted",
+        TypeDef {
+            key: "Redacted",
+            name: "Redacted",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: ["a"],
+            variants: [],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
     ck.type_defs.insert(
         "View",
         TypeDef {
@@ -760,6 +774,7 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
     reg_builtin(mut ck, "BufferConsole.new", [], [], [], [], .Handler { effect_name: "Console" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "BufferConsole.with_inputs", [], [], [], [.List(Box.new(.Str))], .Handler { effect_name: "Console" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "FakeClock.fixed", [], [], [], [.Int], .Handler { effect_name: "Clock" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeClock.step", [], [], [], [.Int, .Int], .Handler { effect_name: "Clock" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "MemFs.empty", [], [], [], [], .Handler { effect_name: "Fs" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "MemFs.single", [], [], [], [.Str, .Str], .Handler { effect_name: "Fs" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "MemFs.from_map", [], [], [], [.Map(Box.new(.Str), Box.new(.Str))], .Handler { effect_name: "Fs" }, NeedsRow.empty(), FailsRow.empty())
@@ -851,6 +866,98 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
     reg_builtin(mut ck, "SsrRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "TestRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "JsonRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
+
+    // Effect-inspired standard modules: redacted, duration, schedule, retry, resource, config, schema
+    let dur_ty = ty_named_simple("Duration")
+    let sched_ty = ty_named_simple("Schedule")
+    let parse_err_fr = FailsRow { errors: [ty_named_simple("ParseError")], row_var: .None }
+    let env_nr = NeedsRow { effects: ["Env"], row_var: .None }
+    let clock_and_e = NeedsRow { effects: ["Clock", "'e"], row_var: .None }
+    let red_a: Ty = .Named { type_key: "Redacted", display_name: "Redacted", args: [.Skolem("a")] }
+    let red_b: Ty = .Named { type_key: "Redacted", display_name: "Redacted", args: [.Skolem("b")] }
+    let red_str: Ty = .Named { type_key: "Redacted", display_name: "Redacted", args: [.Str] }
+
+    // redacted.*
+    reg_builtin(mut ck, "redacted.make", ["a"], [], [], [.Skolem("a")], red_a.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "redacted.value", ["a"], [], [], [red_a.clone()], .Skolem("a"), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(
+        mut ck,
+        "redacted.map",
+        ["a", "b"],
+        ["e"],
+        ["err"],
+        [red_a, .Fn { params: [.Skolem("a")], ret: Box.new(.Skolem("b")), needs_row: eff_e.clone(), fails_row: fail_err.clone() }],
+        red_b,
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+
+    // duration.*
+    reg_builtin(mut ck, "duration.zero", [], [], [], [], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.millis", [], [], [], [.Int], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.seconds", [], [], [], [.Int], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.minutes", [], [], [], [.Int], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.hours", [], [], [], [.Int], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.to_millis", [], [], [], [dur_ty.clone()], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.to_seconds", [], [], [], [dur_ty.clone()], .Float, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.add", [], [], [], [dur_ty.clone(), dur_ty.clone()], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.min", [], [], [], [dur_ty.clone(), dur_ty.clone()], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.max", [], [], [], [dur_ty.clone(), dur_ty.clone()], dur_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "duration.format", [], [], [], [dur_ty.clone()], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    // schedule.*
+    reg_builtin(mut ck, "schedule.once", [], [], [], [], sched_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "schedule.recurs", [], [], [], [.Int], sched_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "schedule.spaced", [], [], [], [dur_ty.clone()], sched_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "schedule.exponential", [], [], [], [dur_ty.clone()], sched_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "schedule.max_attempts", [], [], [], [sched_ty.clone(), .Int], sched_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "schedule.max_delay", [], [], [], [sched_ty.clone(), dur_ty.clone()], sched_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "schedule.delays", [], [], [], [sched_ty.clone()], .List(Box.new(dur_ty.clone())), NeedsRow.empty(), FailsRow.empty())
+
+    // retry.*
+    let thunk_a: Ty = .Fn { params: [], ret: Box.new(.Skolem("a")), needs_row: eff_e.clone(), fails_row: fail_err.clone() }
+    reg_builtin(mut ck, "retry.run", ["a"], ["e"], ["err"], [sched_ty.clone(), thunk_a.clone()], .Skolem("a"), clock_and_e.clone(), fail_err.clone())
+    reg_builtin(mut ck, "retry.with_fallback", ["a"], ["e"], ["err"], [sched_ty, thunk_a.clone(), .Skolem("a")], .Skolem("a"), clock_and_e, FailsRow.empty())
+
+    // resource.* (Scope / acquireRelease / ensuring) — independent effect/fail vars per callback!
+    let eff_e1 = NeedsRow { effects: ["'e1"], row_var: .None }
+    let eff_e2 = NeedsRow { effects: ["'e2"], row_var: .None }
+    let eff_e3 = NeedsRow { effects: ["'e3"], row_var: .None }
+    let fail_err1 = FailsRow { errors: [.Skolem("'err1")], row_var: .None }
+    let fail_err3 = FailsRow { errors: [.Skolem("'err3")], row_var: .None }
+    let acq_r: Ty = .Fn { params: [], ret: Box.new(.Skolem("r")), needs_row: eff_e1, fails_row: fail_err1 }
+    let rel_r: Ty = .Fn { params: [.Skolem("r")], ret: Box.new(.Nil), needs_row: eff_e2.clone(), fails_row: FailsRow.empty() }
+    let body_r: Ty = .Fn { params: [.Skolem("r")], ret: Box.new(.Skolem("a")), needs_row: eff_e3.clone(), fails_row: fail_err3.clone() }
+    let fin_fn: Ty = .Fn { params: [], ret: Box.new(.Nil), needs_row: eff_e2.clone(), fails_row: FailsRow.empty() }
+    let use_needs = NeedsRow { effects: ["'e1", "'e2", "'e3"], row_var: .None }
+    let use_fails = FailsRow { errors: [.Skolem("'err1"), .Skolem("'err3")], row_var: .None }
+    let ens_needs = NeedsRow { effects: ["'e2", "'e3"], row_var: .None }
+    let thunk_a3: Ty = .Fn { params: [], ret: Box.new(.Skolem("a")), needs_row: eff_e3, fails_row: fail_err3.clone() }
+    reg_builtin(mut ck, "resource.use", ["r", "a"], ["e1", "e2", "e3"], ["err1", "err3"], [acq_r, rel_r, body_r], .Skolem("a"), use_needs, use_fails)
+    reg_builtin(mut ck, "resource.ensuring", ["a"], ["e2", "e3"], ["err3"], [fin_fn, thunk_a3], .Skolem("a"), ens_needs, fail_err3)
+
+    // config.* (typed Env loading)
+    reg_builtin(mut ck, "config.string", [], [], [], [.Str], .Str, env_nr.clone(), parse_err_fr.clone())
+    reg_builtin(mut ck, "config.string_or", [], [], [], [.Str, .Str], .Str, env_nr.clone(), FailsRow.empty())
+    reg_builtin(mut ck, "config.int", [], [], [], [.Str], .Int, env_nr.clone(), parse_err_fr.clone())
+    reg_builtin(mut ck, "config.int_or", [], [], [], [.Str, .Int], .Int, env_nr.clone(), FailsRow.empty())
+    reg_builtin(mut ck, "config.float", [], [], [], [.Str], .Float, env_nr.clone(), parse_err_fr.clone())
+    reg_builtin(mut ck, "config.bool", [], [], [], [.Str], .Bool, env_nr.clone(), parse_err_fr.clone())
+    reg_builtin(mut ck, "config.redacted", [], [], [], [.Str], red_str, env_nr.clone(), parse_err_fr.clone())
+    reg_builtin(mut ck, "config.all_missing", [], [], [], [.List(Box.new(.Str))], .List(Box.new(.Str)), env_nr, FailsRow.empty())
+
+    // schema.* (runtime JsonValue decoders & validators)
+    reg_builtin(mut ck, "schema.string", [], [], [], [jval_ty.clone()], .Str, NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.int", [], [], [], [jval_ty.clone()], .Int, NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.float", [], [], [], [jval_ty.clone()], .Float, NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.bool", [], [], [], [jval_ty.clone()], .Bool, NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.field", [], [], [], [jval_ty.clone(), .Str], jval_ty.clone(), NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.optional_field", [], [], [], [jval_ty.clone(), .Str], ty_option(jval_ty.clone()), NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.string_in_range", [], [], [], [jval_ty.clone(), .Int, .Int], .Str, NeedsRow.empty(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.int_in_range", [], [], [], [jval_ty.clone(), .Int, .Int], .Int, NeedsRow.empty(), parse_err_fr.clone())
+    let item_dec: Ty = .Fn { params: [jval_ty.clone()], ret: Box.new(.Skolem("a")), needs_row: eff_e.clone(), fails_row: parse_err_fr.clone() }
+    reg_builtin(mut ck, "schema.list", ["a"], ["e"], [], [jval_ty.clone(), item_dec.clone()], .List(Box.new(.Skolem("a"))), eff_e.clone(), parse_err_fr.clone())
+    reg_builtin(mut ck, "schema.decode", ["a"], ["e"], [], [.Str, item_dec], .Skolem("a"), eff_e, parse_err_fr)
 
     reg_builtin(mut ck, "json.parse", [], [], [], [.Str], ty_option(jval_ty.clone()), NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "json.stringify", [], [], [], [jval_ty], .Str, NeedsRow.empty(), FailsRow.empty())

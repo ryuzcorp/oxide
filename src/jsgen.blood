@@ -70,6 +70,14 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
         if (renderToString(x) !== renderToString(y)) return false;
         continue;
       }
+      if (x.$dur && y.$dur) {
+        if (x.ms !== y.ms) return false;
+        continue;
+      }
+      if (x.$redacted && y.$redacted) {
+        stack.push([x.v, y.v]);
+        continue;
+      }
       return false;
     }
     return true;
@@ -93,6 +101,9 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     if (v.$map) return `Map(size=${v.entries.length})`;
     if (v.$vnode) return renderToString(v);
     if (v.$rnode) return v.$rnode.isText ? v.$rnode.text : `<${v.$rnode.tag}>`;
+    if (v.$redacted) return "<redacted>";
+    if (v.$dur) return fmtDuration(v.ms);
+    if (v.$sched) return `Schedule(max_attempts=${v.maxAttempts})`;
     if (v instanceof URL) return v.href;
     if (v instanceof URLSearchParams) return v.toString();
     if (v.$resp) return `Response(status=${v.status})`;
@@ -446,6 +457,35 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     }
   };
 
+  const fmtDuration = (ms) => {
+    if (ms < 0) return `-${fmtDuration(-ms)}`;
+    if (ms < 1000) return `${ms}ms`;
+    if (ms < 60_000) { const s = Math.trunc(ms / 1000), r = ms % 1000; return r === 0 ? `${s}s` : `${s}s ${r}ms`; }
+    if (ms < 3_600_000) { const m = Math.trunc(ms / 60_000), s = Math.trunc((ms % 60_000) / 1000); return s === 0 ? `${m}m` : `${m}m ${s}s`; }
+    const h = Math.trunc(ms / 3_600_000), m = Math.trunc((ms % 3_600_000) / 60_000);
+    return m === 0 ? `${h}h` : `${h}h ${m}m`;
+  };
+  const schedDelay = (s, idx) => {
+    let raw = 0;
+    if (s.kind === 2) raw = s.baseMs;
+    else if (s.kind === 3) { raw = s.baseMs; for (let k = 0; k < idx && raw <= 4_000_000_000_000_000; k++) raw *= 2; }
+    return s.maxDelayMs !== null && raw > s.maxDelayMs ? s.maxDelayMs : raw;
+  };
+  const parseCfgBool = (raw) => {
+    const s = String(raw).trim();
+    if (["true","TRUE","True","1","yes","YES","on"].includes(s)) return true;
+    if (["false","FALSE","False","0","no","NO","off"].includes(s)) return false;
+    return null;
+  };
+  const mkParseErr = (msg) => variant("ParseError", [msg]);
+  const jField = (jv, name) => {
+    if (jv?.$tag === "JsonObject") {
+      for (const [k, val] of jv.$a[0].entries) if (String(k) === name) return { found: true, val };
+      return { found: false, val: null };
+    }
+    fail(mkParseErr(`expected JSON object when reading field '${name}'`));
+  };
+
   // Built-in pure module functions & mock constructors
   const builtins = {
     "int.to_float": (n) => Number(n),
@@ -590,7 +630,117 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     "FakeEnv.from_map": (m) => makeMock("FakeEnv", Object.fromEntries(m.entries)),
     "BufferConsole.new": () => makeMock("BufferConsole", []),
     "BufferConsole.with_inputs": (xs) => makeMock("BufferConsole", listToArray(xs)),
-    "FakeClock.fixed": (ms) => makeMock("FakeClock", ms),
+    "FakeClock.fixed": (ms) => makeMock("FakeClock", { now: ms, step: 0 }),
+    "FakeClock.step": (start, step) => makeMock("FakeClock", { now: start, step }),
+    "redacted.make": (v) => ({ $redacted: true, v }),
+    "redacted.value": (r) => r.v,
+    "redacted.map": (r, f) => ({ $redacted: true, v: f(r.v) }),
+    "duration.zero": () => ({ $dur: true, ms: 0 }),
+    "duration.millis": (n) => ({ $dur: true, ms: Math.trunc(n) }),
+    "duration.seconds": (n) => ({ $dur: true, ms: Math.trunc(n) * 1000 }),
+    "duration.minutes": (n) => ({ $dur: true, ms: Math.trunc(n) * 60_000 }),
+    "duration.hours": (n) => ({ $dur: true, ms: Math.trunc(n) * 3_600_000 }),
+    "duration.to_millis": (d) => d.ms,
+    "duration.to_seconds": (d) => d.ms / 1000.0,
+    "duration.add": (a, b) => ({ $dur: true, ms: a.ms + b.ms }),
+    "duration.min": (a, b) => ({ $dur: true, ms: a.ms < b.ms ? a.ms : b.ms }),
+    "duration.max": (a, b) => ({ $dur: true, ms: a.ms > b.ms ? a.ms : b.ms }),
+    "duration.format": (d) => fmtDuration(d.ms),
+    "schedule.once": () => ({ $sched: true, kind: 0, maxAttempts: 1, baseMs: 0, maxDelayMs: null }),
+    "schedule.recurs": (n) => ({ $sched: true, kind: 1, maxAttempts: n < 0 ? 1 : n + 1, baseMs: 0, maxDelayMs: null }),
+    "schedule.spaced": (d) => ({ $sched: true, kind: 2, maxAttempts: 3, baseMs: d.ms, maxDelayMs: null }),
+    "schedule.exponential": (d) => ({ $sched: true, kind: 3, maxAttempts: 3, baseMs: d.ms, maxDelayMs: null }),
+    "schedule.max_attempts": (s, n) => ({ ...s, maxAttempts: n < 1 ? 1 : n }),
+    "schedule.max_delay": (s, d) => ({ ...s, maxDelayMs: d.ms }),
+    "schedule.delays": (s) => {
+      const out = [];
+      for (let i = 0; i < Math.max(0, s.maxAttempts - 1); i++) out.push({ $dur: true, ms: schedDelay(s, i) });
+      return listFromArray(out);
+    },
+    "retry.run": (s, f) => {
+      let lastErr;
+      for (let i = 0; i < s.maxAttempts; i++) {
+        perform("Clock", "now_ms", []);
+        try { return f(); } catch (e) { if (e instanceof OxideFail) { lastErr = e; continue; } throw e; }
+      }
+      throw lastErr;
+    },
+    "retry.with_fallback": (s, f, fb) => {
+      for (let i = 0; i < s.maxAttempts; i++) {
+        perform("Clock", "now_ms", []);
+        try { return f(); } catch (e) { if (e instanceof OxideFail) continue; throw e; }
+      }
+      return fb;
+    },
+    "resource.use": (acq, rel, body) => {
+      const r = acq();
+      try { return body(r); } finally { rel(r); }
+    },
+    "resource.ensuring": (fin, body) => {
+      try { return body(); } finally { fin(); }
+    },
+    "config.string": (k) => { const o = perform("Env", "get", [k]); return o.$tag === "Some" ? o.$a[0] : fail(mkParseErr(`missing env var '${k}'`)); },
+    "config.string_or": (k, d) => { const o = perform("Env", "get", [k]); return o.$tag === "Some" ? o.$a[0] : d; },
+    "config.redacted": (k) => { const o = perform("Env", "get", [k]); return o.$tag === "Some" ? { $redacted: true, v: o.$a[0] } : fail(mkParseErr(`missing secret env var '${k}'`)); },
+    "config.int": (k) => {
+      const o = perform("Env", "get", [k]);
+      if (o.$tag !== "Some") fail(mkParseErr(`missing env var '${k}'`));
+      const t = String(o.$a[0]).trim();
+      return /^[+-]?\d+$/.test(t) ? Number.parseInt(t, 10) : fail(mkParseErr(`env var '${k}' is not an integer: '${o.$a[0]}'`));
+    },
+    "config.int_or": (k, d) => {
+      const o = perform("Env", "get", [k]);
+      if (o.$tag !== "Some") return d;
+      const t = String(o.$a[0]).trim();
+      return /^[+-]?\d+$/.test(t) ? Number.parseInt(t, 10) : d;
+    },
+    "config.float": (k) => {
+      const o = perform("Env", "get", [k]);
+      if (o.$tag !== "Some") fail(mkParseErr(`missing env var '${k}'`));
+      const t = String(o.$a[0]).trim();
+      const n = Number(t);
+      return t && Number.isFinite(n) ? n : fail(mkParseErr(`env var '${k}' is not a float: '${o.$a[0]}'`));
+    },
+    "config.bool": (k) => {
+      const o = perform("Env", "get", [k]);
+      if (o.$tag !== "Some") fail(mkParseErr(`missing env var '${k}'`));
+      const b = parseCfgBool(o.$a[0]);
+      return b !== null ? b : fail(mkParseErr(`env var '${k}' is not a bool: '${o.$a[0]}'`));
+    },
+    "config.all_missing": (ks) => listFromArray(listToArray(ks).filter((k) => perform("Env", "get", [k]).$tag === "None")),
+    "schema.string": (jv) => (jv?.$tag === "JsonString" ? jv.$a[0] : fail(mkParseErr("expected JSON string"))),
+    "schema.int": (jv) => (jv?.$tag === "JsonNumber" && Number.isInteger(jv.$a[0]) ? jv.$a[0] : fail(mkParseErr("expected JSON integer"))),
+    "schema.float": (jv) => (jv?.$tag === "JsonNumber" ? jv.$a[0] : fail(mkParseErr("expected JSON number"))),
+    "schema.bool": (jv) => (jv?.$tag === "JsonBool" ? jv.$a[0] : fail(mkParseErr("expected JSON boolean"))),
+    "schema.string_in_range": (jv, minL, maxL) => {
+      if (jv?.$tag !== "JsonString") fail(mkParseErr("expected JSON string"));
+      const len = Array.from(jv.$a[0]).length;
+      if (len < minL || len > maxL) fail(mkParseErr(`string length ${len} outside [${minL}, ${maxL}]`));
+      return jv.$a[0];
+    },
+    "schema.int_in_range": (jv, minV, maxV) => {
+      if (jv?.$tag !== "JsonNumber" || !Number.isInteger(jv.$a[0])) fail(mkParseErr("expected JSON integer"));
+      const n = jv.$a[0];
+      if (n < minV || n > maxV) fail(mkParseErr(`integer ${n} outside [${minV}, ${maxV}]`));
+      return n;
+    },
+    "schema.field": (jv, name) => {
+      const r = jField(jv, name);
+      return r.found ? r.val : fail(mkParseErr(`missing JSON field '${name}'`));
+    },
+    "schema.optional_field": (jv, name) => {
+      const r = jField(jv, name);
+      return (!r.found || r.val?.$tag === "JsonNull") ? None : Some(r.val);
+    },
+    "schema.list": (jv, dec) => {
+      if (jv?.$tag !== "JsonArray") fail(mkParseErr("expected JSON array"));
+      return listFromArray(listToArray(jv.$a[0]).map((item) => dec(item)));
+    },
+    "schema.decode": (raw, dec) => {
+      let parsed;
+      try { parsed = jsToJsonVal(JSON.parse(raw)); } catch { fail(mkParseErr("invalid JSON")); }
+      return dec(parsed);
+    },
     "MemFs.empty": () => makeMock("MemFs", {}),
     "MemFs.single": (p, c) => makeMock("MemFs", { [p]: c }),
     "MemFs.from_map": (m) => makeMock("MemFs", Object.fromEntries(m.entries)),
@@ -617,8 +767,12 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
       return { print: (m) => { out.push(fmt(m)); return null; }, write: (m) => { out.push(fmt(m)); return null; }, eprint: (m) => { out.push(fmt(m)); return null; }, read_line: () => (idx < inputs.length ? inputs[idx++] : "") };
     }
     if (kind === "FakeClock") {
-      const ms = typeof data === "number" ? data : 0;
-      return { now_ms: () => ms, monotonic_ns: () => ms * 1_000_000 };
+      let now = (typeof data === "object" && data !== null) ? data.now : (typeof data === "number" ? data : 0);
+      const step = (typeof data === "object" && data !== null) ? (data.step ?? 0) : 0;
+      return {
+        now_ms: () => { const cur = now; now += step; return cur; },
+        monotonic_ns: () => { const cur = now; now += step; return cur * 1_000_000; },
+      };
     }
     if (kind === "MemFs") {
       const files = { ...(data || {}) };

@@ -831,6 +831,24 @@ test "counter folds messages" {
 | `ui.mount` | `fn(String, m, fn(m, msg) -> m needs e fails err, fn(m, fn(msg) -> Nil) -> View) -> Nil needs { Renderer, e } fails err` |
 | `ui.simulate` | `fn(m, fn(m, msg) -> m needs e fails err, fn(m, fn(msg) -> Nil) -> View, List(msg)) -> View needs e fails err` |
 | `ui.simulate_model` | `fn(m, fn(m, msg) -> m needs e fails err, List(msg)) -> m needs e fails err` |
+### `redacted`, `duration`, `schedule`, `retry`, `resource`, `config`, `schema`
+
+Effect-inspired modules for secret safety, unit-safe time, deterministic retries, cleanup scopes, typed env config, and JSON decoding:
+
+| Module | Functions |
+| --- | --- |
+| `redacted` | `make(a) -> Redacted(a)`, `value(Redacted(a)) -> a`, `map(Redacted(a), fn(a) -> b needs e fails err) -> Redacted(b)` (formats/interpolates as `"<redacted>"`) |
+| `duration` | `zero`, `millis(Int)`, `seconds(Int)`, `minutes(Int)`, `hours(Int)`, `to_millis`, `to_seconds`, `add`, `min`, `max`, `format` |
+| `schedule` | `once`, `recurs(Int)`, `spaced(Duration)`, `exponential(Duration)`, `max_attempts(Schedule, Int)`, `max_delay(Schedule, Duration)`, `delays(Schedule) -> List(Duration)` |
+| `retry` | `run(Schedule, fn() -> a needs e fails err) -> a needs { Clock, e } fails err`, `with_fallback(Schedule, thunk, fallback) -> a needs { Clock, e }` |
+| `resource` | `use(acquire, release, body)` (independent `e1`/`e2`/`e3`, `err1`/`err3`; always runs `release` even on failure), `ensuring(finalizer, body)` |
+| `config` | `string`, `string_or`, `int`, `int_or`, `float`, `bool`, `redacted`, `all_missing(List(String))` (`needs { Env }`) |
+| `schema` | `string`, `int`, `float`, `bool`, `field`, `optional_field`, `string_in_range`, `int_in_range`, `list`, `decode(raw_json, decoder)` (`fails { ParseError }`) |
+
+### `json`, `uri`
+
+| Function | Signature |
+| --- | --- |
 | `json.parse` | `fn(String) -> Option(JsonValue)` |
 | `json.stringify` | `fn(JsonValue) -> String` |
 | `uri.encode_component` | `fn(String) -> String` |
@@ -844,7 +862,7 @@ test "counter folds messages" {
 | --- | --- | --- |
 | `Console` | `print(String)`, `write(String)`, `eprint(String)`, `read_line() -> String` | `BufferConsole`, `BufferConsole.new()`, `BufferConsole.with_inputs(List(String))` |
 | `Fs` | `read_text(String) -> String fails { IoError }`, `write_text(String, String) fails { IoError }`, `exists(String) -> Bool`, `list_dir(String) -> List(String) fails { IoError }` | `MemFs`, `MemFs.empty()`, `MemFs.single(path, content)`, `MemFs.from_map(map)` |
-| `Clock` | `now_ms() -> Int`, `monotonic_ns() -> Int` | `FakeClock`, `FakeClock.fixed(ms)` |
+| `Clock` | `now_ms() -> Int`, `monotonic_ns() -> Int` | `FakeClock`, `FakeClock.fixed(ms)`, `FakeClock.step(start_ms, step_ms)` |
 | `Env` | `get(String) -> Option(String)`, `args() -> List(String)` | `FakeEnv`, `FakeEnv.empty()`, `FakeEnv.single(k, v)`, `FakeEnv.from_map(map)` |
 | `Http` | `get(String) -> String fails { HttpError }`, `post(String, String) -> String fails { HttpError }` | `FakeHttp`, `FakeHttp.fixed(body)`, `FakeHttp.from_map(routes)` |
 | `Location` | `href`, `origin`, `protocol`, `host`, `hostname`, `port`, `pathname`, `search`, `hash`, `url() -> Option(URL)`, `search_param(String) -> Option(String)`, `assign(String)`, `replace(String)`, `reload()` | `FakeLocation`, `FakeLocation.at(url)` |

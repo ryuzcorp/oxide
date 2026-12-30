@@ -756,3 +756,74 @@ pub fn main() -> Nil needs { Console } {
         assert stdout[2].contains("\"type\":\"keyed\",\"key\":\"raw1\"")
     }
 }
+
+test "Effect-inspired stdlib: redacted, duration, schedule, retry, resource, config, schema" {
+    // Calling `retry.run` without `needs { Clock }` must emit E0402
+    let missing_clk = check_src(r#"
+pub fn bad() -> Int {
+  retry.run(schedule.once(), fn() -> Int { 1 })
+}
+"#)
+    assert missing_clk.diagnostics.len() == 1
+    assert missing_clk.diagnostics[0].code == "E0402"
+    assert missing_clk.diagnostics[0].message.contains("Clock")
+
+    provide { std.sys.Host } {
+        let src = r#"
+pub fn main() -> Nil needs { Console } {
+  let tok = redacted.make("s3cr3t")
+  Console.print("${tok}|${redacted.value(tok)}|${redacted.map(tok, string.to_upper)}")
+
+  let d = duration.add(duration.minutes(1), duration.seconds(15))
+  Console.print("${duration.to_millis(d)}|${duration.format(d)}")
+
+  let s = duration.millis(100) |> schedule.exponential |> schedule.max_attempts(4) |> schedule.max_delay(duration.millis(250))
+  let ds = s |> schedule.delays |> list.map(duration.format) |> string.join(",")
+  Console.print(ds)
+
+  let r = provide { Clock: FakeClock.step(10, 5) } {
+    retry.with_fallback(s, fn() -> String fails { ParseError } {
+      let _ = Clock.now_ms()
+      fail .ParseError("down")
+    }, "recovered")
+  }
+  Console.print(r)
+
+  let cleanup_err = try resource.use(
+    fn() -> String { "db" },
+    fn(h: String) -> Nil needs { Console } { Console.print("release:${h}") },
+    fn(_h: String) -> Int fails { ParseError } { fail .ParseError("boom") },
+  )
+  let assert .Err(.ParseError("boom")) = cleanup_err
+
+  let cfg = provide { Env: FakeEnv.from_map(map.new() |> map.insert("PORT", "8080") |> map.insert("DEBUG", "yes") |> map.insert("KEY", "top")) } {
+    let p = case try config.int("PORT") { .Ok(v) -> v .Err(_) -> 0 }
+    let dbg = case try config.bool("DEBUG") { .Ok(v) -> v .Err(_) -> False }
+    let k = case try config.redacted("KEY") { .Ok(v) -> "${v}" .Err(_) -> "err" }
+    let miss = config.all_missing(["PORT", "HOST"]) |> string.join(",")
+    "${p}|${dbg}|${k}|${miss}"
+  }
+  Console.print(cfg)
+
+  let dec = case try schema.decode("{\"scores\":[10,50,100]}", fn(root: JsonValue) -> List(Int) fails { ParseError } {
+    let xs = schema.field(root, "scores")?
+    schema.list(xs, fn(x: JsonValue) -> Int fails { ParseError } { schema.int_in_range(x, 0, 100)? })?
+  }) {
+    .Ok(xs) -> xs |> list.map(int.to_string) |> string.join(",")
+    .Err(.ParseError(e)) -> e
+  }
+  Console.print(dec)
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 7
+        assert stdout[0] == "<redacted>|s3cr3t|<redacted>"
+        assert stdout[1] == "75000|1m 15s"
+        assert stdout[2] == "100ms,200ms,250ms"
+        assert stdout[3] == "recovered"
+        assert stdout[4] == "release:db"
+        assert stdout[5] == "8080|True|<redacted>|HOST"
+        assert stdout[6] == "10,50,100"
+    }
+}

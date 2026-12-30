@@ -145,11 +145,11 @@ priv fn cmd_run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cl
     match vm.run_function(main_id) {
         .Ok(_) => 0,
         .Failed(err) => {
-            std.sys.Stdio.eprintln("oxide runtime failure: ${err}")
+            std.sys.Stdio.eprintln("cause[fail]: ${err}")
             1
         },
         .Trapped(msg) => {
-            std.sys.Stdio.eprintln("oxide runtime error: ${msg}")
+            std.sys.Stdio.eprintln("cause[defect]: ${msg}")
             1
         },
     }
@@ -343,11 +343,11 @@ priv fn cmd_test(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.C
                     passed = passed + 1
                 },
                 .Failed(err) => {
-                    std.sys.Stdio.eprintln("  FAIL  ${t.file}:${t.line}: ${t.name} — uncaught failure: ${err}")
+                    std.sys.Stdio.eprintln("  FAIL  ${t.file}:${t.line}: ${t.name} — cause[fail]: ${err}")
                     failed = failed + 1
                 },
                 .Trapped(msg) => {
-                    std.sys.Stdio.eprintln("  FAIL  ${t.file}:${t.line}: ${t.name} — ${msg}")
+                    std.sys.Stdio.eprintln("  FAIL  ${t.file}:${t.line}: ${t.name} — cause[defect]: ${msg}")
                     failed = failed + 1
                 },
             }

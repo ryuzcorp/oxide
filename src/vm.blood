@@ -21,6 +21,9 @@ pub enum Value {
     DomElement(u32),
     DomEvent(u32),
     RenderNode(u32),
+    Redacted(u32),
+    Duration(i64),
+    Schedule(u32),
 }
 
 @derive(Copy)
@@ -64,6 +67,7 @@ pub enum HandlerObj {
     },
     FakeClock {
         now_ms: i64,
+        step_ms: i64,
     },
     MemFs {
         files: Map<str, str>,
@@ -173,6 +177,8 @@ pub struct Vm {
     pub dom_elements: Vec<DomElemObj>,
     pub dom_events: Vec<DomEventObj>,
     pub render_nodes: Vec<RenderNodeObj>,
+    pub redacted_vals: Vec<Value>,
+    pub schedules: Vec<ScheduleObj>,
     pub builtin_names: Vec<str>,
     builtin_name_ids: Map<str, u32>,
 
@@ -204,6 +210,8 @@ pub fn Vm.new(move program: BytecodeProgram, move script_args: Vec<str>, capture
         dom_elements: [],
         dom_events: [],
         render_nodes: [],
+        redacted_vals: [],
+        schedules: [],
         builtin_names: [],
         builtin_name_ids: Map.new<str, u32>(),
         stack: [],
@@ -295,7 +303,7 @@ priv fn Vm.alloc_builtin_mock(mut vm: Vm, name: str) -> Value {
         return vm.alloc_handler(.BufferConsole { output: [], inputs: [], read_pos: 0 })
     }
     if name == "FakeClock" {
-        return vm.alloc_handler(.FakeClock { now_ms: 0 })
+        return vm.alloc_handler(.FakeClock { now_ms: 0, step_ms: 0 })
     }
     if name == "MemFs" {
         return vm.alloc_handler(.MemFs { files: Map.new<str, str>() })
@@ -384,6 +392,12 @@ pub fn Vm.values_equal(vm: Vm, a: Value, b: Value) -> bool {
                     if vm.get_str(sa) != vm.get_str(sb) {
                         return false
                     }
+                },
+                _ => return false,
+            },
+            .Redacted(ra) => match y {
+                .Redacted(rb) => {
+                    work.push((vm.redacted_vals[ra.to_u64()], vm.redacted_vals[rb.to_u64()]))
                 },
                 _ => return false,
             },
@@ -505,6 +519,9 @@ pub fn Vm.format_value(vm: Vm, val: Value) -> str {
             let rn = vm.render_nodes[rid.to_u64()]
             if rn.is_text { rn.text.clone() } else { "<${rn.tag}>" }
         },
+        .Redacted(_) => "<redacted>",
+        .Duration(ms) => format_duration_ms(ms),
+        .Schedule(sid) => "Schedule(max_attempts=${vm.schedules[sid.to_u64()].max_attempts})",
         .DomEvent(evid) => "Event(${vm.dom_events[evid.to_u64()].event_type})",
         .Closure(_) => "<fn>",
         .FnRef(_) => "<fn>",
@@ -607,7 +624,7 @@ priv fn Vm.unwind_fail(mut vm: Vm, err_val: Value, min_frame_depth: u64) -> Step
     .Failed(err_val)
 }
 
-priv fn Vm.invoke_reentrant(
+pub fn Vm.invoke_reentrant(
     mut vm: Vm,
     callee: Value,
     args: [Value],
@@ -1223,7 +1240,7 @@ priv fn Vm.exec_builtin(
     }
     if name == "FakeClock.fixed" {
         if args[0] is .Int(ms) {
-            return .Done(vm.alloc_handler(.FakeClock { now_ms: ms }))
+            return .Done(vm.alloc_handler(.FakeClock { now_ms: ms, step_ms: 0 }))
         }
     }
     if name == "MemFs.empty" {
@@ -1264,6 +1281,11 @@ priv fn Vm.exec_builtin(
             }
             return .Done(vm.alloc_handler(.FakeHttp { default_body: .None, routes }))
         }
+    }
+
+    // Effect-inspired built-ins (`redacted`, `duration`, `schedule`, `retry`, `resource`, `config`, `schema`, `FakeClock.step`)
+    if vm.exec_effect_builtin(name, args) is .Some(eff_out) {
+        return eff_out
     }
 
     // Web pure built-ins & Web mock constructors
@@ -1401,11 +1423,17 @@ pub fn Vm.perform_effect(
                     }
                     return .Trapped("Unsupported Console op '${op_name}'")
                 },
-                .FakeClock { now_ms } => {
+                .FakeClock { now_ms, step_ms } => {
                     if op_name == "now_ms" {
+                        if step_ms != 0 {
+                            vm.handlers[hid] = .FakeClock { now_ms: now_ms + step_ms, step_ms }
+                        }
                         return .Done(.Int(now_ms))
                     }
                     if op_name == "monotonic_ns" {
+                        if step_ms != 0 {
+                            vm.handlers[hid] = .FakeClock { now_ms: now_ms + step_ms, step_ms }
+                        }
                         return .Done(.Int(now_ms * 1_000_000))
                     }
                     return .Trapped("Unsupported Clock op '${op_name}'")

@@ -1,0 +1,48 @@
+# Oxide (`v0.1`) — Compact Reference for Coding Agents
+
+> Explicit, unambiguous scripting language (`.ox`) built in Blood. Dual targets: Blood bytecode VM (`oxide run`) and pure ES module JavaScript (`oxide build --target js|browser|web|esm`). Full book: `DOCS.md`.
+
+## Hard Rules
+- **No** `if`/`else` statements, `for`, `while`, `mut`, `move`, `return`, `null`, `undefined`, or semicolons.
+- **Branching:** exhaustive `case expr { pat if guard -> body  _ -> body }`. Guards don't count toward exhaustiveness.
+- **Iteration:** tail recursion + `|>` pipelines (`x |> f(a)` calls `f(x, a)`). Guaranteed TCO on VM & JS.
+- **Identifiers:** `snake_case` for values, functions, modules, JSX component tags, type/effect vars. `PascalCase` for types, variants, effects.
+- **Absence:** `Option(a)` (`.Some(v)` / `.None`). `Nil` is unit only. Variants ALWAYS have a leading `.` in expressions and patterns.
+- **Types:** explicit param & return types on top-level `fn`. No implicit coercions (`1 + 1.0` fails; use `int.to_float`/`float.round`). Raw `s[i]` forbidden (`string.slice`/`string.to_graphemes`/`string.bytes`).
+- **Effects & failures:** declare `needs { Eff }` and `fails { Err }`. Propagate with `?`, catch with `try` (returns `.Ok(v)` / `.Err(e)`), raise with `fail .Err(...)`. Override in tests/apps with `provide { Eff: Handler } { ... }`.
+- **Refinements:** `pub type Port = Int where self >= 1 && self <= 65535`. Validate runtime values with `Port.check(n) -> Option(Port)`.
+- **CLI loop:** `oxide check --json <path>` returns `[{"code","severity","message","file","line","col","span","hint"}]`. `oxide fmt <path>`, `oxide test <path>`, `oxide run <file.ox>`, `oxide build <path> --target js|browser|web|esm -o <out>`.
+
+## Renderer-less UI (Ilha `PaintOps` + Elm model)
+- JSX compiles to generic `View` (`VNode`/`Html` aliases) — any lowercase tag, `key`, `<>...</>`, `{..children}`, `on_click={fn() { ... }}`.
+- `effect Renderer` (`create_element`, `create_text`, `set_attr`, `remove_attr`, `place_children`, `morph`, `bind_event`, `mount_root`).
+- Built-in providers: `WebRenderer`, `SsrRenderer`, `TestRenderer`, `JsonRenderer`.
+- `ui.*`: `text`, `raw`, `none`, `fragment`, `element`, `keyed`, `render_to_string`, `render_to_json`, `paint`, `mount(target, init, update, view)`, `simulate(init, update, view, msgs)`, `simulate_model(init, update, msgs)`.
+
+## Core Modules & Effect-Inspired Stdlib
+- `int`: `to_float`, `to_string`, `parse`, `checked_div`, `checked_mod`, `abs`, `min`, `max`
+- `float`: `round`, `floor`, `ceil`, `to_int`, `to_string`, `parse`, `abs`
+- `string`: `len`, `byte_len`, `to_graphemes`, `slice`, `bytes`, `from_bytes`, `trim`, `split`, `join`, `contains`, `starts_with`, `ends_with`, `replace`, `concat`, `to_upper`, `to_lower`
+- `list`: `len`, `is_empty`, `head`, `tail`, `get`, `reverse`, `append`, `contains`, `range`, `map`, `filter`, `fold`, `each`
+- `option`: `unwrap_or`, `is_some`, `is_none`, `map`
+- `map`: `new`/`empty`, `get`, `insert`, `remove`, `contains`, `size`, `keys`, `values`
+- `redacted`: `make`, `value`, `map` (prints/interpolates as `"<redacted>"`)
+- `duration`: `zero`, `millis`, `seconds`, `minutes`, `hours`, `to_millis`, `to_seconds`, `add`, `min`, `max`, `format`
+- `schedule`: `once`, `recurs`, `spaced`, `exponential`, `max_attempts`, `max_delay`, `delays`
+- `retry`: `run(sched, f)`, `with_fallback(sched, f, fb)` (`needs { Clock, e }`)
+- `resource`: `use(acquire, release, body)`, `ensuring(finalizer, body)`
+- `config`: `string`, `string_or`, `int`, `int_or`, `float`, `bool`, `redacted`, `all_missing` (`needs { Env }`)
+- `schema`: `string`, `int`, `float`, `bool`, `field`, `optional_field`, `string_in_range`, `int_in_range`, `list`, `decode` (`fails { ParseError }`)
+- `json`: `parse`, `stringify` · `uri`: `encode_component`, `decode_component` · `URL` / `URLSearchParams` / `Response`
+
+## Effects & Mocks
+- `Console` / `BufferConsole` · `Fs` / `MemFs` · `Clock` / `FakeClock.fixed(ms)` / `FakeClock.step(start, step)` · `Env` / `FakeEnv` · `Http` / `FakeHttp`
+- `Location` (`location.*`) / `FakeLocation` · `Dom` (`document.*`) / `FakeDom` · `Storage` (`local_storage.*`, `session_storage.*`) / `FakeStorage` · `History` (`history.*`) / `FakeHistory` · `Navigator` (`navigator.*`) / `FakeNavigator` · `Window` (`window.*`) / `FakeWindow` · `Fetch` (`fetch.*`) / `FakeFetch` · `Web` / `FakeWeb`
+- `Renderer` / `WebRenderer`, `SsrRenderer`, `TestRenderer`, `JsonRenderer`
+
+## Key Error Codes
+- `E0100` lex/UTF-8 · `E0101` case · `E0102` syntax · `E0103` forbidden construct (`if`/`for`/`while`/`mut`/`return`/`s[i]`)
+- `E0201` circular import · `E0202` module/npm not found · `E0203` unbound name / `null`/`undefined` · `E0204` private · `E0205` duplicate
+- `E0301` type mismatch · `E0302` fn equality · `E0303` arity · `E0304` non-exhaustive `case`/refutable `let` · `E0305` literal refinement · `E0306` unvalidated refined · `E0307` JSX props
+- `E0401` unknown effect · `E0402` missing `needs` · `E0403` unhandled `fails` (add `?` or `try`) · `E0404` handler missing op · `E0405` `?` on infallible
+- `E0501` invalid `pub fn main() -> Nil`
