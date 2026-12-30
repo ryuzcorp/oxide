@@ -1,0 +1,442 @@
+namespace oxide
+
+pub struct ResolvedImport {
+    pub alias: str,
+    pub target_mod_idx: Option<u32>,
+    pub builtin_mod: Option<str>,
+    pub npm_spec: Option<str>,
+    pub resolved_js_path: Option<str>,
+    pub is_ambient_dts: bool,
+    pub span: Span,
+}
+
+pub struct LoadedModule {
+    pub canonical_path: str,
+    pub display_path: str,
+    pub module: Module,
+    pub resolved_imports: Vec<ResolvedImport>,
+}
+
+pub struct LoadedProgram {
+    pub sm: SourceMap,
+    pub modules: Vec<LoadedModule>,
+    pub root_idx: u32,
+    pub next_expr_id: u32,
+    pub dts: DtsRegistry,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn is_builtin_module_name(name: str) -> bool {
+    name == "int" || name == "float" || name == "string" || name == "list" || name == "map" || name == "option"
+        || name == "html" || name == "json" || name == "uri"
+        || name == "location" || name == "document" || name == "local_storage" || name == "session_storage"
+        || name == "history" || name == "navigator" || name == "window" || name == "fetch"
+}
+
+priv fn dir_of_file(path: str) -> str {
+    try {
+        std.path.parent(path)?
+    } catch {
+        _ => ".",
+    }
+}
+
+priv fn join_import_rel_path(segs: [str]) -> str {
+    let out = ""
+    for i in 0..segs.len() {
+        if i > 0 {
+            out.push("/")
+        }
+        out.push(segs[i])
+    }
+    out.push(".ox")
+    out
+}
+
+priv fn join_import_dotted(segs: [str]) -> str {
+    let out = ""
+    for i in 0..segs.len() {
+        if i > 0 {
+            out.push(".")
+        }
+        out.push(segs[i])
+    }
+    out
+}
+
+priv struct LoaderState {
+    sm: SourceMap,
+    modules: Vec<LoadedModule>,
+    loaded_by_canon: Map<str, u32>,
+    visiting: Vec<str>,
+    next_expr_id: u32,
+    dts: DtsRegistry,
+    diags: Vec<Diagnostic>,
+    project_root: Option<str>,
+}
+
+priv fn detect_project_root_fs(start_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = std.path.normalize(start_dir)
+    loop (d: str = cur, depth: u32 = 0) {
+        if depth > 32 {
+            break .None
+        }
+        let candidate = std.path.join(d, "oxide.toml")
+        let has_toml = try { std.sys.Fs.exists(candidate)? } catch { _ => false }
+        if has_toml {
+            break .Some(d)
+        }
+        let parent = try { std.path.parent(d)? } catch { _ => break .None }
+        if parent == d || parent.is_empty() {
+            break .None
+        }
+        continue(parent, depth + 1)
+    }
+}
+
+priv fn resolve_import_file(
+    st: LoaderState,
+    importer_dir: str,
+    segs: [str],
+) -> Option<str> needs { std.sys.Fs } {
+    let rel = join_import_rel_path(segs)
+    let c1 = std.path.normalize(std.path.join(importer_dir, rel))
+    if (try { std.sys.Fs.exists(c1)? } catch { _ => false }) {
+        return .Some(c1)
+    }
+    if st.project_root is .Some(root) {
+        let c2 = std.path.normalize(std.path.join(std.path.join(root, "src"), rel))
+        if (try { std.sys.Fs.exists(c2)? } catch { _ => false }) {
+            return .Some(c2)
+        }
+        let c3 = std.path.normalize(std.path.join(root, rel))
+        if (try { std.sys.Fs.exists(c3)? } catch { _ => false }) {
+            return .Some(c3)
+        }
+    }
+    .None
+}
+
+priv fn load_file_dfs(
+    mut st: LoaderState,
+    canon_path: str,
+    display_path: str,
+    import_span: Option<Span>,
+) -> Option<u32> needs { std.sys.Fs } {
+    if st.loaded_by_canon.get_cloned(canon_path) is .Some(existing_idx) {
+        return .Some(existing_idx)
+    }
+
+    // Check for circular import
+    for i in 0..st.visiting.len() {
+        if st.visiting[i] == canon_path {
+            let chain = ""
+            for j in i..st.visiting.len() {
+                chain.push(st.visiting[j])
+                chain.push(" -> ")
+            }
+            chain.push(canon_path)
+            if import_span is .Some(sp) {
+                st.diags.push(make_error(
+                    st.sm,
+                    "E0201",
+                    sp,
+                    "Circular import detected: ${chain}",
+                    "Extract shared definitions into a third module imported by both files",
+                ))
+            } else {
+                st.diags.push(make_file_error(
+                    display_path,
+                    "E0201",
+                    "Circular import detected: ${chain}",
+                    "Extract shared definitions into a third module imported by both files",
+                ))
+            }
+            return .None
+        }
+    }
+
+    let content_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(display_path)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let msg = "Failed to read '${display_path}': ${kind}"
+            if import_span is .Some(sp) {
+                st.diags.push(make_error(st.sm, "E0202", sp, msg, "Verify that '${display_path}' exists and is readable"))
+            } else {
+                st.diags.push(make_file_error(display_path, "E0202", msg, "Verify that '${display_path}' exists and is readable"))
+            }
+            .None
+        },
+        std.Malformed { at } => {
+            let msg = "File '${display_path}' contains invalid UTF-8 at byte ${at}"
+            if import_span is .Some(sp) {
+                st.diags.push(make_error(st.sm, "E0100", sp, msg, "Encode all Oxide (.ox) source files in valid UTF-8"))
+            } else {
+                st.diags.push(make_file_error(display_path, "E0100", msg, "Encode all Oxide (.ox) source files in valid UTF-8"))
+            }
+            .None
+        },
+    }
+
+    let .Some(src) = content_opt else { return .None }
+
+    st.visiting.push(canon_path.clone())
+    let file_id = st.sm.add_file(display_path, src)
+    let parsed = parse_module(st.sm, file_id, src, st.next_expr_id)
+    st.next_expr_id = parsed.next_expr_id
+    for d in move parsed.diagnostics {
+        st.diags.push(move d)
+    }
+
+    let importer_dir = dir_of_file(canon_path)
+    let resolved_imports: Vec<ResolvedImport> = []
+
+    for i in 0..parsed.module.items.len() {
+        if parsed.module.items[i] is .Import(imp) {
+            let imp_sp = imp.span
+
+            if imp.package_spec is .Some(spec) {
+                let alias = match imp.alias {
+                    .Some(a) => a.clone(),
+                    .None => default_alias_for_npm_spec(spec),
+                }
+                if resolve_npm_dts_path(importer_dir, spec) is .Some((dts_path, is_ambient)) {
+                    if is_ambient {
+                        let dummy = DtsNpmModule.empty(spec, dts_path.clone(), true)
+                        load_dts_file_recursive(dts_path, mut st.dts, false, mut dummy, 0)
+                    } else if !st.dts.npm_modules.contains(spec) {
+                        let nm = DtsNpmModule.empty(spec, dts_path.clone(), false)
+                        load_dts_file_recursive(dts_path, mut st.dts, true, mut nm, 0)
+                        st.dts.npm_modules.insert(spec.clone(), move nm)
+                    }
+                    let local_js = resolve_local_js_canon_path(importer_dir, spec)
+                    resolved_imports.push(ResolvedImport {
+                        alias,
+                        target_mod_idx: .None,
+                        builtin_mod: .None,
+                        npm_spec: .Some(spec.clone()),
+                        resolved_js_path: local_js,
+                        is_ambient_dts: is_ambient,
+                        span: imp_sp,
+                    })
+                } else if resolve_untyped_js_module(importer_dir, spec) is .Some(local_js_opt) {
+                    if !st.dts.npm_modules.contains(spec) {
+                        st.dts.npm_modules.insert(spec.clone(), DtsNpmModule.untyped(spec))
+                    }
+                    resolved_imports.push(ResolvedImport {
+                        alias,
+                        target_mod_idx: .None,
+                        builtin_mod: .None,
+                        npm_spec: .Some(spec.clone()),
+                        resolved_js_path: local_js_opt,
+                        is_ambient_dts: false,
+                        span: imp_sp,
+                    })
+                } else {
+                    st.diags.push(make_error(
+                        st.sm,
+                        "E0202",
+                        imp_sp,
+                        "npm/JS module or TypeScript declaration '${spec}' not found",
+                        "Install '${spec}' in node_modules, point to a valid '.js'/'.d.ts' file, or use an ESM URL",
+                    ))
+                }
+                continue
+            }
+
+            let default_alias = imp.path[imp.path.len() - 1].clone()
+            let alias = match imp.alias {
+                .Some(a) => a.clone(),
+                .None => default_alias,
+            }
+            let path_copy = imp.path.clone()
+
+            if resolve_import_file(st, importer_dir, path_copy) is .Some(found_canon) {
+                let target_idx = load_file_dfs(mut st, found_canon, found_canon, .Some(imp_sp))
+                resolved_imports.push(ResolvedImport {
+                    alias,
+                    target_mod_idx: target_idx,
+                    builtin_mod: .None,
+                    npm_spec: .None,
+                    resolved_js_path: .None,
+                    is_ambient_dts: false,
+                    span: imp_sp,
+                })
+            } else if path_copy.len() == 1 && is_builtin_module_name(path_copy[0]) {
+                resolved_imports.push(ResolvedImport {
+                    alias,
+                    target_mod_idx: .None,
+                    builtin_mod: .Some(path_copy[0].clone()),
+                    npm_spec: .None,
+                    resolved_js_path: .None,
+                    is_ambient_dts: false,
+                    span: imp_sp,
+                })
+            } else if path_copy.len() == 1 && (resolve_npm_dts_path(importer_dir, path_copy[0]) is .Some(_)) {
+                let spec = path_copy[0].clone()
+                if resolve_npm_dts_path(importer_dir, spec) is .Some((dts_path, is_ambient)) {
+                    if is_ambient {
+                        let dummy = DtsNpmModule.empty(spec, dts_path.clone(), true)
+                        load_dts_file_recursive(dts_path, mut st.dts, false, mut dummy, 0)
+                    } else if !st.dts.npm_modules.contains(spec) {
+                        let nm = DtsNpmModule.empty(spec, dts_path.clone(), false)
+                        load_dts_file_recursive(dts_path, mut st.dts, true, mut nm, 0)
+                        st.dts.npm_modules.insert(spec.clone(), move nm)
+                    }
+                    resolved_imports.push(ResolvedImport {
+                        alias,
+                        target_mod_idx: .None,
+                        builtin_mod: .None,
+                        npm_spec: .Some(spec),
+                        resolved_js_path: .None,
+                        is_ambient_dts: is_ambient,
+                        span: imp_sp,
+                    })
+                }
+            } else if path_copy.len() == 1 && (resolve_untyped_js_module(importer_dir, path_copy[0]) is .Some(_)) {
+                let spec = path_copy[0].clone()
+                if !st.dts.npm_modules.contains(spec) {
+                    st.dts.npm_modules.insert(spec.clone(), DtsNpmModule.untyped(spec))
+                }
+                resolved_imports.push(ResolvedImport {
+                    alias,
+                    target_mod_idx: .None,
+                    builtin_mod: .None,
+                    npm_spec: .Some(spec),
+                    resolved_js_path: .None,
+                    is_ambient_dts: false,
+                    span: imp_sp,
+                })
+            } else {
+                let dotted = join_import_dotted(path_copy)
+                let expected_rel = join_import_rel_path(path_copy)
+                let expected_path = std.path.join(importer_dir, expected_rel)
+                st.diags.push(make_error(
+                    st.sm,
+                    "E0202",
+                    imp_sp,
+                    "Module '${dotted}' not found (looked for '${expected_path}' and node_modules)",
+                    "Create '${expected_path}', install '${dotted}' in node_modules, or check the import path",
+                ))
+            }
+        }
+    }
+
+    let _ = try { st.visiting.pop()? } catch { _ => "" }
+
+    let idx = st.modules.len().to_u32()
+    st.loaded_by_canon.insert(canon_path.clone(), idx)
+    st.modules.push(LoadedModule {
+        canonical_path: canon_path.clone(),
+        display_path: display_path.clone(),
+        module: move parsed.module,
+        resolved_imports,
+    })
+    .Some(idx)
+}
+
+pub fn load_program_from_disk(entry_path: str) -> LoadedProgram needs { std.sys.Fs } {
+    let canon = std.path.normalize(entry_path)
+    let start_dir = dir_of_file(canon)
+    let project_root = detect_project_root_fs(start_dir)
+    let st = LoaderState {
+        sm: SourceMap.new(),
+        modules: [],
+        loaded_by_canon: Map.new<str, u32>(),
+        visiting: [],
+        next_expr_id: 1,
+        dts: DtsRegistry.new(),
+        diags: [],
+        project_root,
+    }
+    // Auto-discover ambient Web `.d.ts` (`@types/web` or `typescript/lib/lib.dom.d.ts`) from node_modules if present
+    if discover_ambient_web_dts(start_dir) is .Some(web_dts) {
+        let dummy = DtsNpmModule.empty("@types/web", web_dts.clone(), true)
+        load_dts_file_recursive(web_dts, mut st.dts, false, mut dummy, 0)
+    }
+    let root_opt = load_file_dfs(mut st, canon, entry_path, .None)
+    let root_idx = root_opt ?? 0u32
+    LoadedProgram {
+        sm: move st.sm,
+        modules: move st.modules,
+        root_idx,
+        next_expr_id: st.next_expr_id,
+        dts: move st.dts,
+        diagnostics: move st.diags,
+    }
+}
+
+/// Pure in-memory loader for unit testing single-file programs (with optional ambient `.d.ts` text).
+pub fn load_single_source_with_dts(file_name: str, src: str, dts_src: str) -> LoadedProgram {
+    let sm = SourceMap.new()
+    let file_id = sm.add_file(file_name, src)
+    let parsed = parse_module(sm, file_id, src, 1)
+    let diags = move parsed.diagnostics
+    let resolved_imports: Vec<ResolvedImport> = []
+    let dts = DtsRegistry.new()
+    if !dts_src.is_empty() {
+        let dummy = DtsNpmModule.empty("ambient", "ambient.d.ts", true)
+        let _ = parse_dts_into(dts_src, mut dts, false, mut dummy)
+    }
+
+    for i in 0..parsed.module.items.len() {
+        if parsed.module.items[i] is .Import(imp) {
+            if imp.package_spec is .Some(spec) {
+                diags.push(make_error(
+                    sm,
+                    "E0202",
+                    imp.span,
+                    "Module '${spec}' not found",
+                    "Check the package name in 'import \"${spec}\"'",
+                ))
+                continue
+            }
+            let default_alias = imp.path[imp.path.len() - 1].clone()
+            let alias = match imp.alias {
+                .Some(a) => a.clone(),
+                .None => default_alias,
+            }
+            if imp.path.len() == 1 && is_builtin_module_name(imp.path[0]) {
+                resolved_imports.push(ResolvedImport {
+                    alias,
+                    target_mod_idx: .None,
+                    builtin_mod: .Some(imp.path[0].clone()),
+                    npm_spec: .None,
+                    resolved_js_path: .None,
+                    is_ambient_dts: false,
+                    span: imp.span,
+                })
+            } else {
+                let dotted = join_import_dotted(imp.path)
+                diags.push(make_error(
+                    sm,
+                    "E0202",
+                    imp.span,
+                    "Module '${dotted}' not found",
+                    "Check the module path in 'import ${dotted}'",
+                ))
+            }
+        }
+    }
+
+    let lm = LoadedModule {
+        canonical_path: file_name.clone(),
+        display_path: file_name.clone(),
+        module: move parsed.module,
+        resolved_imports,
+    }
+
+    LoadedProgram {
+        sm: move sm,
+        modules: [move lm],
+        root_idx: 0,
+        next_expr_id: parsed.next_expr_id,
+        dts: move dts,
+        diagnostics: move diags,
+    }
+}
+
+pub fn load_single_source(file_name: str, src: str) -> LoadedProgram {
+    load_single_source_with_dts(file_name, src, "")
+}

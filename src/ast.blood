@@ -1,0 +1,261 @@
+namespace oxide
+
+pub struct Comment {
+    pub text: str,
+    pub span: Span,
+    pub trailing: bool,
+}
+
+pub struct Module {
+    pub file: str,
+    pub file_id: u32,
+    pub items: Vec<Item>,
+    pub comments: Vec<Comment>,
+}
+
+pub enum Item {
+    Import(ImportDecl),
+    Type(TypeDecl),
+    Effect(EffectDecl),
+    Fn(FnDecl),
+    Test(TestDecl),
+}
+
+pub struct ImportDecl {
+    pub path: Vec<str>,
+    pub package_spec: Option<str>,
+    pub alias: Option<str>,
+    pub span: Span,
+}
+
+pub struct TypeDecl {
+    pub is_pub: bool,
+    pub name: str,
+    pub params: Vec<str>,
+    pub kind: TypeDeclKind,
+    pub span: Span,
+}
+
+pub enum TypeDeclKind {
+    Sum(Vec<VariantDecl>),
+    Alias { target: TypeExpr, refinement: Option<Expr> },
+}
+
+pub struct VariantDecl {
+    pub name: str,
+    pub fields: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+pub struct EffectDecl {
+    pub is_pub: bool,
+    pub name: str,
+    pub ops: Vec<OpDecl>,
+    pub span: Span,
+}
+
+pub struct OpDecl {
+    pub name: str,
+    pub params: Vec<Param>,
+    pub ret: TypeExpr,
+    pub effects: EffectClause,
+    pub span: Span,
+}
+
+pub enum EffectSet {
+    Empty,
+    Var { name: str, span: Span },
+    List { items: Vec<TypeExpr>, span: Span },
+}
+
+pub struct EffectClause {
+    pub needs_set: EffectSet,
+    pub fails_set: EffectSet,
+}
+
+pub fn EffectClause.empty() -> EffectClause {
+    EffectClause {
+        needs_set: .Empty,
+        fails_set: .Empty,
+    }
+}
+
+pub fn EffectClause.is_empty(ec: EffectClause) -> bool {
+    let n_empty = match ec.needs_set {
+        .Empty => true,
+        .Var { .. } => false,
+        .List { items, .. } => items.len() == 0,
+    }
+    let f_empty = match ec.fails_set {
+        .Empty => true,
+        .Var { .. } => false,
+        .List { items, .. } => items.len() == 0,
+    }
+    n_empty && f_empty
+}
+
+pub struct TypeExpr {
+    pub kind: TypeExprKind,
+    pub span: Span,
+}
+
+pub enum TypeExprKind {
+    Named { module: Option<str>, name: str, args: Vec<TypeExpr> },
+    Var(str),
+    Fn { params: Vec<TypeExpr>, ret: Box<TypeExpr>, effects: EffectClause },
+}
+
+pub struct Param {
+    pub name: str,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+pub struct FnDecl {
+    pub is_pub: bool,
+    pub name: str,
+    pub type_params: Vec<str>,
+    pub params: Vec<Param>,
+    pub ret: TypeExpr,
+    pub effects: EffectClause,
+    pub body: Block,
+    pub span: Span,
+}
+
+pub struct TestDecl {
+    pub name: str,
+    pub body: Block,
+    pub span: Span,
+}
+
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+pub enum Stmt {
+    Let { is_assert: bool, pat: Pattern, value: Expr, span: Span },
+    Assert { cond: Expr, span: Span },
+    Expr(Expr),
+}
+
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+pub enum PatternKind {
+    Wildcard,
+    Int { raw: str, value: i64 },
+    Str(str),
+    Bool(bool),
+    Nil,
+    Var(str),
+    Variant { name: str, args: Vec<Pattern> },
+    List { elems: Vec<Pattern>, rest: Option<str>, rest_span: Option<Span> },
+}
+
+@derive(Copy, std.Eq)
+pub enum UnaryOp {
+    Not,
+    Neg,
+    Try,
+    Fail,
+}
+
+@derive(Copy, std.Eq)
+pub enum BinOp {
+    Pipe,
+    And,
+    Or,
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+}
+
+pub enum StrPart {
+    Lit(str),
+    Interp(Expr),
+}
+
+pub struct HandlerOp {
+    pub name: str,
+    pub value: Expr,
+    pub span: Span,
+}
+
+pub struct CaseArm {
+    pub pat: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+pub struct ProviderBind {
+    pub effect_name: str,
+    pub value: Expr,
+    pub span: Span,
+}
+
+pub struct JsxAttr {
+    pub name: str,
+    pub value: Option<Expr>,
+    pub span: Span,
+}
+
+pub enum JsxChild {
+    Element(Expr),
+    Text { value: str, span: Span },
+    Expr { expr: Expr, span: Span },
+    Spread { expr: Expr, span: Span },
+}
+
+pub struct Expr {
+    pub id: u32,
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+pub enum ExprKind {
+    Int { raw: str, value: i64 },
+    Float { raw: str, value: f64 },
+    Bool(bool),
+    Nil,
+    Str { parts: Vec<StrPart>, multiline: bool, raw: str },
+    Ident(str),
+    TypeIdent(str),
+    Variant { name: str, args: Vec<Expr> },
+    List { elems: Vec<Expr>, spread: Option<Box<Expr>> },
+    FnLit { params: Vec<Param>, ret: Option<TypeExpr>, effects: EffectClause, body: Block },
+    HandlerLit { ops: Vec<HandlerOp> },
+    Unary { op: UnaryOp, expr: Box<Expr> },
+    Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    Field { target: Box<Expr>, name: str, field_span: Span },
+    Propagate(Box<Expr>),
+    Case { scrutinee: Box<Expr>, arms: Vec<CaseArm> },
+    Provide { providers: Vec<ProviderBind>, body: Block },
+    JsxElement {
+        module: Option<str>,
+        tag: str,
+        tag_is_upper: bool,
+        attrs: Vec<JsxAttr>,
+        children: Vec<JsxChild>,
+        self_closing: bool,
+        tag_span: Span,
+    },
+    JsxFragment {
+        children: Vec<JsxChild>,
+    },
+    Block(Block),
+    Paren(Box<Expr>),
+}

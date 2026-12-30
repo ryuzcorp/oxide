@@ -1,0 +1,202 @@
+namespace oxide
+
+@derive(Copy, std.Eq)
+pub struct Span {
+    pub file_id: u32,
+    pub line: u32,
+    pub col: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+pub fn Span.empty() -> Span {
+    Span { file_id: 0, line: 1, col: 1, start: 0, end: 0 }
+}
+
+pub fn Span.merge(a: Span, b: Span) -> Span {
+    let end = if b.end >= a.end { b.end } else { a.end }
+    Span {
+        file_id: a.file_id,
+        line: a.line,
+        col: a.col,
+        start: a.start,
+        end,
+    }
+}
+
+@derive(std.Eq)
+pub struct Diagnostic {
+    pub code: str,
+    pub severity: str,
+    pub message: str,
+    pub file: str,
+    pub line: u64,
+    pub col: u64,
+    pub span_start: u64,
+    pub span_end: u64,
+    pub hint: str,
+}
+
+pub struct SourceMap {
+    pub files: Vec<str>,
+    pub contents: Vec<str>,
+}
+
+pub fn SourceMap.new() -> SourceMap {
+    SourceMap { files: [], contents: [] }
+}
+
+pub fn SourceMap.add_file(mut sm: SourceMap, file: str, content: str) -> u32 {
+    for i in 0..sm.files.len() {
+        if sm.files[i] == file {
+            sm.contents[i] = content.clone()
+            return i.to_u32()
+        }
+    }
+    let id = sm.files.len().to_u32()
+    sm.files.push(file.clone())
+    sm.contents.push(content.clone())
+    id
+}
+
+pub fn SourceMap.file_name(sm: SourceMap, file_id: u32) -> str {
+    let idx = file_id.to_u64()
+    if idx < sm.files.len() {
+        sm.files[idx].clone()
+    } else {
+        "<unknown>"
+    }
+}
+
+pub fn SourceMap.file_content(sm: SourceMap, file_id: u32) -> str {
+    let idx = file_id.to_u64()
+    if idx < sm.contents.len() {
+        sm.contents[idx].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn SourceMap.content_by_name(sm: SourceMap, file: str) -> Option<str> {
+    for i in 0..sm.files.len() {
+        if sm.files[i] == file {
+            return .Some(sm.contents[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn make_error(sm: SourceMap, code: str, span: Span, message: str, hint: str) -> Diagnostic {
+    Diagnostic {
+        code: code.clone(),
+        severity: "error",
+        message: message.clone(),
+        file: sm.file_name(span.file_id),
+        line: span.line.to_u64(),
+        col: span.col.to_u64(),
+        span_start: span.start.to_u64(),
+        span_end: span.end.to_u64(),
+        hint: hint.clone(),
+    }
+}
+
+pub fn make_file_error(file: str, code: str, message: str, hint: str) -> Diagnostic {
+    Diagnostic {
+        code: code.clone(),
+        severity: "error",
+        message: message.clone(),
+        file: file.clone(),
+        line: 1,
+        col: 1,
+        span_start: 0,
+        span_end: 0,
+        hint: hint.clone(),
+    }
+}
+
+pub fn format_diagnostics_json(diags: [Diagnostic]) -> str {
+    if diags.len() == 0 {
+        return "[]"
+    }
+    let out = "[\n"
+    for i in 0..diags.len() {
+        let d = diags[i]
+        out.push("  {\n")
+        out.push("    \"code\": ")
+        out.push(std.json.encode<str>(d.code))
+        out.push(",\n")
+        out.push("    \"severity\": ")
+        out.push(std.json.encode<str>(d.severity))
+        out.push(",\n")
+        out.push("    \"message\": ")
+        out.push(std.json.encode<str>(d.message))
+        out.push(",\n")
+        out.push("    \"file\": ")
+        out.push(std.json.encode<str>(d.file))
+        out.push(",\n")
+        out.push("    \"line\": ${d.line},\n")
+        out.push("    \"col\": ${d.col},\n")
+        out.push("    \"span\": [${d.span_start}, ${d.span_end}],\n")
+        out.push("    \"hint\": ")
+        out.push(std.json.encode<str>(d.hint))
+        out.push("\n  }")
+        if i + 1 < diags.len() {
+            out.push(",")
+        }
+        out.push("\n")
+    }
+    out.push("]")
+    out
+}
+
+priv fn extract_line(src: str, target_line: u64) -> str {
+    if target_line == 0 {
+        return ""
+    }
+    let lines = src.lines()
+    let idx = target_line - 1
+    if idx < lines.len() {
+        lines[idx].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn format_diagnostics_human(diags: [Diagnostic], sm: SourceMap) -> str {
+    let out = ""
+    for i in 0..diags.len() {
+        let d = diags[i]
+        if i > 0 {
+            out.push("\n")
+        }
+        out.push("${d.severity}[${d.code}]: ${d.message}\n")
+        out.push("  --> ${d.file}:${d.line}:${d.col}\n")
+        if sm.content_by_name(d.file) is .Some(src) {
+            let line_text = extract_line(src, d.line)
+            if !line_text.is_empty() {
+                let line_str = "${d.line}"
+                let pad = ""
+                for _ in 0..line_str.len() {
+                    pad.push(" ")
+                }
+                out.push(" ${pad} |\n")
+                out.push(" ${line_str} | ${line_text}\n")
+                out.push(" ${pad} | ")
+                let col_offset = if d.col > 0 { d.col - 1 } else { 0 }
+                for _ in 0..col_offset {
+                    out.push(" ")
+                }
+                let width = if d.span_end > d.span_start { d.span_end - d.span_start } else { 1 }
+                let clamped = if width > 60 { 60 } else if width == 0 { 1 } else { width }
+                for _ in 0..clamped {
+                    out.push("^")
+                }
+                out.push("\n")
+            }
+        }
+        if !d.hint.is_empty() {
+            out.push("  = hint: ${d.hint}\n")
+        }
+    }
+    out
+}

@@ -1,0 +1,1840 @@
+namespace oxide
+
+pub enum DtsType {
+    Str,
+    Num,
+    Bool,
+    Void,
+    Any,
+    Nullable(Box<DtsType>),
+    Array(Box<DtsType>),
+    Map(Box<DtsType>, Box<DtsType>),
+    Named { name: str, args: Vec<DtsType> },
+    Union(Vec<DtsType>),
+    Fn { params: Vec<DtsParam>, ret: Box<DtsType> },
+}
+
+pub struct DtsParam {
+    pub name: str,
+    pub optional: bool,
+    pub rest: bool,
+    pub ty: DtsType,
+}
+
+pub struct DtsMethod {
+    pub js_name: str,
+    pub snake_name: str,
+    pub is_new: bool,
+    pub params: Vec<DtsParam>,
+    pub ret: DtsType,
+}
+
+pub struct DtsProp {
+    pub js_name: str,
+    pub snake_name: str,
+    pub optional: bool,
+    pub readonly: bool,
+    pub ty: DtsType,
+}
+
+pub struct DtsInterface {
+    pub name: str,
+    pub type_params: Vec<str>,
+    pub extends_list: Vec<str>,
+    pub props: Vec<DtsProp>,
+    pub methods: Vec<DtsMethod>,
+}
+
+pub fn DtsInterface.empty(name: str) -> DtsInterface {
+    DtsInterface {
+        name: name.clone(),
+        type_params: [],
+        extends_list: [],
+        props: [],
+        methods: [],
+    }
+}
+
+pub struct DtsNpmModule {
+    pub package_spec: str,
+    pub dts_path: str,
+    pub is_ambient_only: bool,
+    pub is_untyped_js: bool,
+    pub fns: Vec<DtsMethod>,
+    pub props: Vec<DtsProp>,
+    pub static_objs: Map<str, DtsInterface>,
+}
+
+pub fn DtsNpmModule.empty(spec: str, dts_path: str, is_ambient_only: bool) -> DtsNpmModule {
+    DtsNpmModule {
+        package_spec: spec.clone(),
+        dts_path: dts_path.clone(),
+        is_ambient_only,
+        is_untyped_js: false,
+        fns: [],
+        props: [],
+        static_objs: Map.new<str, DtsInterface>(),
+    }
+}
+
+pub fn DtsNpmModule.untyped(spec: str) -> DtsNpmModule {
+    DtsNpmModule {
+        package_spec: spec.clone(),
+        dts_path: "",
+        is_ambient_only: false,
+        is_untyped_js: true,
+        fns: [],
+        props: [],
+        static_objs: Map.new<str, DtsInterface>(),
+    }
+}
+
+pub struct DtsRegistry {
+    pub interfaces: Map<str, DtsInterface>,
+    pub static_objs: Map<str, DtsInterface>,
+    pub type_aliases: Map<str, DtsType>,
+    pub global_vars: Map<str, DtsProp>,
+    pub global_fns: Map<str, Vec<DtsMethod>>,
+    pub npm_modules: Map<str, DtsNpmModule>,
+    pub loaded_files: Map<str, bool>,
+}
+
+pub fn DtsRegistry.new() -> DtsRegistry {
+    DtsRegistry {
+        interfaces: Map.new<str, DtsInterface>(),
+        static_objs: Map.new<str, DtsInterface>(),
+        type_aliases: Map.new<str, DtsType>(),
+        global_vars: Map.new<str, DtsProp>(),
+        global_fns: Map.new<str, Vec<DtsMethod>>(),
+        npm_modules: Map.new<str, DtsNpmModule>(),
+        loaded_files: Map.new<str, bool>(),
+    }
+}
+
+pub fn camel_to_snake(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            if i > 0 {
+                let prev = s.byte(i - 1)
+                let next_is_lower = (i + 1 < s.len()) && (s.byte(i + 1) >= 'a' && s.byte(i + 1) <= 'z')
+                if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') || ((prev >= 'A' && prev <= 'Z') && next_is_lower) {
+                    out.push_byte('_')
+                }
+            }
+            out.push_byte(b + 32)
+        } else if b == '-' {
+            out.push_byte('_')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move out)? } catch { _ => s.clone() }
+}
+
+pub fn default_alias_for_npm_spec(spec: str) -> str {
+    // e.g. "@scope/my-pkg" -> "my_pkg", "typescript/lib/lib.dom.d.ts" -> "lib_dom"
+    let parts = spec.split("/")
+    let last = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { spec.clone() }
+    let base = if last.ends_with(".d.ts") {
+        let v: view str = last[0..last.len() - 5]
+        v.to_owned()
+    } else if last.ends_with(".d.mts") {
+        let v: view str = last[0..last.len() - 6]
+        v.to_owned()
+    } else if last.ends_with(".js") {
+        let v: view str = last[0..last.len() - 3]
+        v.to_owned()
+    } else {
+        last
+    }
+    let dotted_clean = base.replace(".", "_")
+    let sn = camel_to_snake(dotted_clean)
+    if sn.is_empty() { "pkg" } else { sn }
+}
+
+// =========================================================================
+// Fast `.d.ts` Tokenizer
+// =========================================================================
+
+priv enum TsTok {
+    Ident(str),
+    StrLit(str),
+    NumLit,
+    LBrace,
+    RBrace,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LAngle,
+    RAngle,
+    Semi,
+    Comma,
+    Colon,
+    Question,
+    Pipe,
+    Amp,
+    Eq,
+    Arrow,
+    Dot,
+    DotDotDot,
+    Other,
+    Eof,
+}
+
+priv fn is_ts_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+priv fn is_ts_ident_cont(b: u8) -> bool {
+    is_ts_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn lex_dts(src: str) -> (Vec<TsTok>, Vec<str>) {
+    let toks: Vec<TsTok> = []
+    let ref_paths: Vec<str> = []
+    let pos: u64 = 0
+    let n = src.len()
+
+    while pos < n {
+        let b = src.byte(pos)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            pos = pos + 1
+            continue
+        }
+        // Line comment (and `/// <reference path="..." />`)
+        if b == '/' && pos + 1 < n && src.byte(pos + 1) == '/' {
+            let line_start = pos
+            while pos < n && src.byte(pos) != '\n' {
+                pos = pos + 1
+            }
+            if line_start + 3 < pos && src.byte(line_start + 2) == '/' {
+                let line_v: view str = src[line_start..pos]
+                let line_s = line_v.to_owned()
+                if line_s.contains("<reference") && line_s.contains("path=") {
+                    if extract_quoted_attr(line_s, "path=") is .Some(rp) {
+                        ref_paths.push(rp)
+                    }
+                }
+            }
+            continue
+        }
+        // Block comment `/* ... */`
+        if b == '/' && pos + 1 < n && src.byte(pos + 1) == '*' {
+            pos = pos + 2
+            while pos + 1 < n {
+                if src.byte(pos) == '*' && src.byte(pos + 1) == '/' {
+                    pos = pos + 2
+                    break
+                }
+                pos = pos + 1
+            }
+            if pos + 1 >= n && (pos < n) {
+                pos = n
+            }
+            continue
+        }
+        // String literals: "...", '...', `...`
+        if b == '"' || b == '\'' || b == '`' {
+            let quote = b
+            pos = pos + 1
+            let start = pos
+            while pos < n && src.byte(pos) != quote {
+                if src.byte(pos) == '\\' && pos + 1 < n {
+                    pos = pos + 2
+                } else {
+                    pos = pos + 1
+                }
+            }
+            let sv: view str = src[start..pos]
+            if pos < n { pos = pos + 1 }
+            toks.push(.StrLit(sv.to_owned()))
+            continue
+        }
+        if is_ts_ident_start(b) {
+            let start = pos
+            pos = pos + 1
+            while pos < n && is_ts_ident_cont(src.byte(pos)) {
+                pos = pos + 1
+            }
+            let iv: view str = src[start..pos]
+            toks.push(.Ident(iv.to_owned()))
+            continue
+        }
+        if (b >= '0' && b <= '9') {
+            pos = pos + 1
+            while pos < n {
+                let nb = src.byte(pos)
+                if (nb >= '0' && nb <= '9') || nb == '.' || nb == '_' || nb == 'x' || nb == 'X'
+                    || (nb >= 'a' && nb <= 'f') || (nb >= 'A' && nb <= 'F') || nb == 'n'
+                {
+                    pos = pos + 1
+                } else {
+                    break
+                }
+            }
+            toks.push(.NumLit)
+            continue
+        }
+
+        pos = pos + 1
+        match b {
+            '{' => toks.push(.LBrace),
+            '}' => toks.push(.RBrace),
+            '(' => toks.push(.LParen),
+            ')' => toks.push(.RParen),
+            '[' => toks.push(.LBracket),
+            ']' => toks.push(.RBracket),
+            '<' => toks.push(.LAngle),
+            '>' => toks.push(.RAngle),
+            ';' => toks.push(.Semi),
+            ',' => toks.push(.Comma),
+            ':' => toks.push(.Colon),
+            '?' => toks.push(.Question),
+            '|' => toks.push(.Pipe),
+            '&' => toks.push(.Amp),
+            '=' => {
+                if pos < n && src.byte(pos) == '>' {
+                    pos = pos + 1
+                    toks.push(.Arrow)
+                } else {
+                    toks.push(.Eq)
+                }
+            },
+            '.' => {
+                if pos + 1 < n && src.byte(pos) == '.' && src.byte(pos + 1) == '.' {
+                    pos = pos + 2
+                    toks.push(.DotDotDot)
+                } else {
+                    toks.push(.Dot)
+                }
+            },
+            _ => toks.push(.Other),
+        }
+    }
+
+    toks.push(.Eof)
+    (toks, ref_paths)
+}
+
+priv fn extract_quoted_attr(line: str, key: str) -> Option<str> {
+    let idx = try { line.find(key)? } catch { _ => return .None }
+    let after = idx + key.len()
+    if after >= line.len() { return .None }
+    let q = line.byte(after)
+    if q != '"' && q != '\'' { return .None }
+    let i = after + 1
+    while i < line.len() && line.byte(i) != q {
+        i = i + 1
+    }
+    if i >= line.len() { return .None }
+    let v: view str = line[after + 1..i]
+    .Some(v.to_owned())
+}
+
+// =========================================================================
+// `.d.ts` Recursive-Descent Declaration & Type Parser
+// =========================================================================
+
+priv struct TsParser {
+    toks: Vec<TsTok>,
+    pos: u64,
+}
+
+priv fn TsParser.cur(p: TsParser) -> view TsTok {
+    if p.pos < p.toks.len() {
+        p.toks[p.pos]
+    } else {
+        p.toks[p.toks.len() - 1]
+    }
+}
+
+priv fn TsParser.peek_at(p: TsParser, off: u64) -> view TsTok {
+    let idx = p.pos + off
+    if idx < p.toks.len() {
+        p.toks[idx]
+    } else {
+        p.toks[p.toks.len() - 1]
+    }
+}
+
+priv fn TsParser.at_eof(p: TsParser) -> bool {
+    p.cur() is .Eof
+}
+
+priv fn TsParser.advance(mut p: TsParser) {
+    if p.pos + 1 < p.toks.len() {
+        p.pos = p.pos + 1
+    }
+}
+
+priv fn TsParser.is_ident(p: TsParser, word: str) -> bool {
+    match p.cur() {
+        .Ident(s) => s == word,
+        _ => false,
+    }
+}
+
+priv fn TsParser.take_ident(mut p: TsParser) -> Option<str> {
+    if p.cur() is .Ident(s) {
+        let out = s.clone()
+        p.advance()
+        return .Some(out)
+    }
+    .None
+}
+
+priv fn TsParser.skip_balanced_braces(mut p: TsParser) {
+    if !(p.cur() is .LBrace) { return }
+    p.advance()
+    let depth: u32 = 1
+    while !p.at_eof() && depth > 0 {
+        match p.cur() {
+            .LBrace => depth = depth + 1,
+            .RBrace => depth = depth - 1,
+            _ => {},
+        }
+        p.advance()
+    }
+}
+
+priv fn TsParser.skip_balanced_parens(mut p: TsParser) {
+    if !(p.cur() is .LParen) { return }
+    p.advance()
+    let depth: u32 = 1
+    while !p.at_eof() && depth > 0 {
+        match p.cur() {
+            .LParen => depth = depth + 1,
+            .RParen => depth = depth - 1,
+            _ => {},
+        }
+        p.advance()
+    }
+}
+
+priv fn TsParser.skip_balanced_brackets(mut p: TsParser) {
+    if !(p.cur() is .LBracket) { return }
+    p.advance()
+    let depth: u32 = 1
+    while !p.at_eof() && depth > 0 {
+        match p.cur() {
+            .LBracket => depth = depth + 1,
+            .RBracket => depth = depth - 1,
+            _ => {},
+        }
+        p.advance()
+    }
+}
+
+priv fn TsParser.parse_type_params(mut p: TsParser) -> Vec<str> {
+    let params: Vec<str> = []
+    if !(p.cur() is .LAngle) {
+        return params
+    }
+    p.advance() // '<'
+    let depth: u32 = 1
+    let expect_name = true
+    while !p.at_eof() && depth > 0 {
+        if depth == 1 && expect_name {
+            if p.is_ident("const") || p.is_ident("in") || p.is_ident("out") {
+                p.advance()
+            }
+            if p.cur() is .Ident(tp) {
+                params.push(tp.clone())
+                expect_name = false
+                p.advance()
+                continue
+            }
+        }
+        match p.cur() {
+            .LAngle => depth = depth + 1,
+            .RAngle => depth = depth - 1,
+            .Comma => if depth == 1 { expect_name = true },
+            .LBrace => { p.skip_balanced_braces(); continue },
+            .LParen => { p.skip_balanced_parens(); continue },
+            .LBracket => { p.skip_balanced_brackets(); continue },
+            _ => {},
+        }
+        p.advance()
+    }
+    params
+}
+
+priv fn TsParser.skip_to_stmt_end(mut p: TsParser) {
+    while !p.at_eof() {
+        match p.cur() {
+            .Semi => { p.advance(); return },
+            .RBrace => return,
+            .LBrace => p.skip_balanced_braces(),
+            .LParen => p.skip_balanced_parens(),
+            .LBracket => p.skip_balanced_brackets(),
+            _ => p.advance(),
+        }
+    }
+}
+
+priv fn TsParser.is_fn_type_ahead(p: TsParser) -> bool {
+    if !(p.cur() is .LParen) {
+        return false
+    }
+    let idx = p.pos + 1
+    let depth: u32 = 1
+    while idx < p.toks.len() && depth > 0 {
+        match p.toks[idx] {
+            .LParen => depth = depth + 1,
+            .RParen => depth = depth - 1,
+            _ => {},
+        }
+        idx = idx + 1
+    }
+    if idx < p.toks.len() {
+        return p.toks[idx] is .Arrow
+    }
+    false
+}
+
+priv fn dts_type_tag_eq(a: DtsType, b: DtsType) -> bool {
+    match a {
+        .Str => b is .Str,
+        .Num => b is .Num,
+        .Bool => b is .Bool,
+        .Void => b is .Void,
+        .Any => b is .Any,
+        .Named { name: na, args: aa } => match b {
+            .Named { name: nb, args: ab } => na == nb && aa.len() == ab.len(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+priv fn TsParser.parse_dts_type(mut p: TsParser) -> DtsType {
+    if p.cur() is .Pipe {
+        p.advance()
+    }
+    let branches: Vec<DtsType> = []
+    let has_null_or_undef = false
+
+    loop {
+        let b_ty = p.parse_intersection_type()
+        let is_nullish = match b_ty {
+            .Void => true,
+            _ => false,
+        }
+        if is_nullish {
+            has_null_or_undef = true
+        } else {
+            let dup = false
+            for i in 0..branches.len() {
+                if dts_type_tag_eq(branches[i], b_ty) {
+                    dup = true
+                }
+            }
+            if !dup {
+                branches.push(move b_ty)
+            }
+        }
+        if p.cur() is .Pipe {
+            p.advance()
+        } else {
+            break
+        }
+    }
+
+    // Handle conditional tail `extends Foo ? X : Y` -> collapse to `Any`
+    if p.is_ident("extends") {
+        p.advance()
+        let _ = p.parse_intersection_type()
+        if p.cur() is .Question {
+            p.advance()
+            let _ = p.parse_dts_type()
+            if p.cur() is .Colon {
+                p.advance()
+                let _ = p.parse_dts_type()
+            }
+        }
+        return .Any
+    }
+
+    let core: DtsType = if branches.len() == 0 {
+        .Void
+    } else if branches.len() == 1 {
+        branches[0].clone()
+    } else {
+        .Union(branches)
+    }
+
+    if has_null_or_undef {
+        if core is .Void {
+            .Void
+        } else {
+            .Nullable(Box.new(move core))
+        }
+    } else {
+        core
+    }
+}
+
+priv fn TsParser.parse_intersection_type(mut p: TsParser) -> DtsType {
+    if p.cur() is .Amp {
+        p.advance()
+    }
+    let first = p.parse_postfix_type()
+    while p.cur() is .Amp {
+        p.advance()
+        let _ = p.parse_postfix_type()
+    }
+    first
+}
+
+priv fn TsParser.parse_postfix_type(mut p: TsParser) -> DtsType {
+    let base = p.parse_primary_type()
+    loop {
+        if (p.cur() is .LBracket) && (p.peek_at(1) is .RBracket) {
+            p.advance()
+            p.advance()
+            base = .Array(Box.new(move base))
+            continue
+        }
+        if p.cur() is .LBracket {
+            // Indexed access type `T[K]` -> Any
+            p.skip_balanced_brackets()
+            base = .Any
+            continue
+        }
+        break
+    }
+    base
+}
+
+priv fn TsParser.parse_primary_type(mut p: TsParser) -> DtsType {
+    if p.is_ident("readonly") || p.is_ident("keyof") || p.is_ident("unique") || p.is_ident("infer") {
+        p.advance()
+        return p.parse_postfix_type()
+    }
+    if p.is_ident("typeof") {
+        p.advance()
+        if p.is_ident("import") {
+            p.advance()
+            p.skip_balanced_parens()
+        }
+        while (p.cur() is .Ident(_)) || (p.cur() is .Dot) {
+            p.advance()
+        }
+        return .Any
+    }
+    if p.is_ident("new") {
+        p.advance()
+        let _ = p.parse_type_params()
+        if p.cur() is .LParen {
+            let params = p.parse_param_list()
+            if p.cur() is .Arrow {
+                p.advance()
+                let ret = p.parse_dts_type()
+                return .Fn { params, ret: Box.new(move ret) }
+            }
+        }
+        return .Any
+    }
+    if p.cur() is .LAngle {
+        let _ = p.parse_type_params()
+        if p.is_fn_type_ahead() {
+            let params = p.parse_param_list()
+            p.advance() // '=>'
+            let ret = p.parse_dts_type()
+            return .Fn { params, ret: Box.new(move ret) }
+        }
+        return .Any
+    }
+    if p.cur() is .LParen {
+        if p.is_fn_type_ahead() {
+            let params = p.parse_param_list()
+            p.advance() // '=>'
+            let ret = p.parse_dts_type()
+            return .Fn { params, ret: Box.new(move ret) }
+        }
+        p.advance()
+        let inner = p.parse_dts_type()
+        if p.cur() is .RParen {
+            p.advance()
+        }
+        return inner
+    }
+    if p.cur() is .LBrace {
+        p.skip_balanced_braces()
+        return .Any
+    }
+    if p.cur() is .LBracket {
+        p.skip_balanced_brackets()
+        return .Any
+    }
+    if p.cur() is .StrLit(_) {
+        p.advance()
+        return .Str
+    }
+    if p.cur() is .NumLit {
+        p.advance()
+        return .Num
+    }
+
+    if p.take_ident() is .Some(first_name) {
+        if first_name == "import" && (p.cur() is .LParen) {
+            p.skip_balanced_parens()
+            while p.cur() is .Dot {
+                p.advance()
+                let _ = p.take_ident()
+            }
+            if p.cur() is .LAngle {
+                let _ = p.parse_type_args()
+            }
+            return .Any
+        }
+
+        // Type predicates: `x is Foo` or `asserts x is Foo`
+        if first_name == "asserts" {
+            let _ = p.take_ident()
+            if p.is_ident("is") {
+                p.advance()
+                let _ = p.parse_dts_type()
+            }
+            return .Bool
+        }
+        if p.is_ident("is") {
+            p.advance()
+            let _ = p.parse_dts_type()
+            return .Bool
+        }
+
+        let name = first_name
+        while (p.cur() is .Dot) && (p.peek_at(1) is .Ident(_)) {
+            p.advance()
+            if p.take_ident() is .Some(seg) {
+                name = seg // use leaf type name for qualified `ns.TypeName`
+            }
+        }
+
+        let args = if p.cur() is .LAngle {
+            p.parse_type_args()
+        } else {
+            []
+        }
+
+        if name == "string" || name == "USVString" || name == "DOMString" || name == "ByteString" || name == "CSSOMString" {
+            return .Str
+        }
+        if name == "number" || name == "bigint" || name == "GLint" || name == "GLfloat" || name == "DOMHighResTimeStamp" || name == "EpochTimeStamp" {
+            return .Num
+        }
+        if name == "boolean" || name == "true" || name == "false" {
+            return .Bool
+        }
+        if name == "void" || name == "null" || name == "undefined" || name == "never" {
+            return .Void
+        }
+        if name == "any" || name == "unknown" || name == "object" || name == "Object" || name == "Function" || name == "symbol" {
+            return .Any
+        }
+        if (name == "Array" || name == "ReadonlyArray" || name == "Iterable" || name == "IterableIterator"
+            || name == "ArrayLike" || name == "NodeListOf" || name == "HTMLCollectionOf") && args.len() == 1
+        {
+            return .Array(Box.new(args[0].clone()))
+        }
+        if (name == "Record" || name == "Map" || name == "ReadonlyMap") && args.len() == 2 {
+            return .Map(Box.new(args[0].clone()), Box.new(args[1].clone()))
+        }
+        if (name == "Partial" || name == "Required" || name == "Readonly" || name == "NonNullable") && args.len() == 1 {
+            return args[0].clone()
+        }
+
+        return .Named { name, args }
+    }
+
+    p.advance()
+    .Any
+}
+
+priv fn TsParser.parse_type_args(mut p: TsParser) -> Vec<DtsType> {
+    let args: Vec<DtsType> = []
+    if !(p.cur() is .LAngle) { return args }
+    p.advance()
+    while !p.at_eof() && !(p.cur() is .RAngle) {
+        args.push(p.parse_dts_type())
+        if p.cur() is .Eq {
+            // default type arg `<T = Foo>`
+            p.advance()
+            let _ = p.parse_dts_type()
+        }
+        if p.cur() is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    if p.cur() is .RAngle {
+        p.advance()
+    }
+    args
+}
+
+priv fn TsParser.parse_param_list(mut p: TsParser) -> Vec<DtsParam> {
+    let params: Vec<DtsParam> = []
+    if !(p.cur() is .LParen) { return params }
+    p.advance()
+
+    while !p.at_eof() && !(p.cur() is .RParen) {
+        if p.is_ident("public") || p.is_ident("private") || p.is_ident("protected") || p.is_ident("readonly") {
+            p.advance()
+        }
+        let is_rest = if p.cur() is .DotDotDot {
+            p.advance()
+            true
+        } else {
+            false
+        }
+
+        let pname = if p.cur() is .LBrace {
+            p.skip_balanced_braces()
+            "options"
+        } else if p.cur() is .LBracket {
+            p.skip_balanced_brackets()
+            "tuple_arg"
+        } else {
+            p.take_ident() ?? "arg"
+        }
+
+        // Skip TypeScript `this: Foo` pseudo-parameter!
+        if pname == "this" {
+            if p.cur() is .Colon {
+                p.advance()
+                let _ = p.parse_dts_type()
+            }
+            if p.cur() is .Comma {
+                p.advance()
+                continue
+            } else {
+                break
+            }
+        }
+
+        let optional = if p.cur() is .Question {
+            p.advance()
+            true
+        } else {
+            false
+        }
+
+        let pty: DtsType = if p.cur() is .Colon {
+            p.advance()
+            p.parse_dts_type()
+        } else {
+            .Any
+        }
+
+        params.push(DtsParam {
+            name: camel_to_snake(pname),
+            optional: optional || is_rest,
+            rest: is_rest,
+            ty: move pty,
+        })
+
+        if p.cur() is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+
+    if p.cur() is .RParen {
+        p.advance()
+    }
+    params
+}
+
+priv fn TsParser.parse_interface_members(mut p: TsParser, mut iface: DtsInterface, is_class: bool) {
+    if !(p.cur() is .LBrace) {
+        return
+    }
+    p.advance() // '{'
+
+    while !p.at_eof() && !(p.cur() is .RBrace) {
+        if (p.cur() is .Semi) || (p.cur() is .Comma) {
+            p.advance()
+            continue
+        }
+
+        // Skip modifiers
+        let is_readonly = false
+        let is_private = false
+        loop {
+            if p.is_ident("readonly") { is_readonly = true; p.advance(); continue }
+            if p.is_ident("private") || p.is_ident("protected") { is_private = true; p.advance(); continue }
+            if p.is_ident("public") || p.is_ident("abstract") || p.is_ident("override") || p.is_ident("declare") || p.is_ident("async") {
+                p.advance()
+                continue
+            }
+            break
+        }
+        let is_static = if is_class && p.is_ident("static") {
+            p.advance()
+            true
+        } else {
+            false
+        }
+        let _ = is_static
+
+        // Index signature `[key: string]: Foo` or computed `[Symbol.iterator](): ...`
+        if p.cur() is .LBracket {
+            p.skip_balanced_brackets()
+            p.skip_to_stmt_end()
+            continue
+        }
+
+        // Construct signature `new <T>(...): R` or call signature `(...): R`
+        if p.is_ident("new") && ((p.peek_at(1) is .LParen) || (p.peek_at(1) is .LAngle)) {
+            p.advance()
+            let _ = p.parse_type_params()
+            let params = p.parse_param_list()
+            let ret: DtsType = if p.cur() is .Colon {
+                p.advance()
+                p.parse_dts_type()
+            } else {
+                .Named { name: iface.name.clone(), args: [] }
+            }
+            if !is_private {
+                iface.methods.push(DtsMethod {
+                    js_name: "new",
+                    snake_name: "new",
+                    is_new: true,
+                    params,
+                    ret: move ret,
+                })
+            }
+            if (p.cur() is .Semi) || (p.cur() is .Comma) { p.advance() }
+            continue
+        }
+
+        if (p.cur() is .LParen) || (p.cur() is .LAngle) {
+            let _ = p.parse_type_params()
+            let _ = p.parse_param_list()
+            if p.cur() is .Colon {
+                p.advance()
+                let _ = p.parse_dts_type()
+            }
+            if (p.cur() is .Semi) || (p.cur() is .Comma) { p.advance() }
+            continue
+        }
+
+        // Getter / setter: `get foo(): T` / `set foo(v: T)`
+        let is_getter = if p.is_ident("get") && ((p.peek_at(1) is .Ident(_)) || (p.peek_at(1) is .StrLit(_))) {
+            p.advance()
+            true
+        } else {
+            false
+        }
+        if p.is_ident("set") && ((p.peek_at(1) is .Ident(_)) || (p.peek_at(1) is .StrLit(_))) {
+            p.skip_to_stmt_end()
+            continue
+        }
+
+        let member_opt: Option<str> = match p.cur() {
+            .Ident(s) => { let r = s.clone(); p.advance(); .Some(r) },
+            .StrLit(s) => { let r = s.clone(); p.advance(); .Some(r) },
+            _ => .None,
+        }
+        let .Some(mname) = member_opt else {
+            p.skip_to_stmt_end()
+            continue
+        }
+
+        let optional = if p.cur() is .Question {
+            p.advance()
+            true
+        } else {
+            false
+        }
+
+        if is_getter {
+            if p.cur() is .LParen { p.skip_balanced_parens() }
+            let gty: DtsType = if p.cur() is .Colon {
+                p.advance()
+                p.parse_dts_type()
+            } else {
+                .Any
+            }
+            if !is_private {
+                iface.props.push(DtsProp {
+                    js_name: mname.clone(),
+                    snake_name: camel_to_snake(mname),
+                    optional: false,
+                    readonly: true,
+                    ty: move gty,
+                })
+            }
+            if (p.cur() is .Semi) || (p.cur() is .Comma) { p.advance() }
+            continue
+        }
+
+        // Method vs Property
+        if (p.cur() is .LParen) || (p.cur() is .LAngle) {
+            let _ = p.parse_type_params()
+            let params = p.parse_param_list()
+            let ret: DtsType = if p.cur() is .Colon {
+                p.advance()
+                p.parse_dts_type()
+            } else if is_class && mname == "constructor" {
+                .Named { name: iface.name.clone(), args: [] }
+            } else {
+                .Void
+            }
+            if !is_private {
+                if is_class && mname == "constructor" {
+                    // Class constructor goes on static side handled by caller
+                    iface.methods.push(DtsMethod {
+                        js_name: "new",
+                        snake_name: "new",
+                        is_new: true,
+                        params,
+                        ret: move ret,
+                    })
+                } else {
+                    iface.methods.push(DtsMethod {
+                        js_name: mname.clone(),
+                        snake_name: camel_to_snake(mname),
+                        is_new: false,
+                        params,
+                        ret: move ret,
+                    })
+                }
+            }
+            if p.cur() is .LBrace { p.skip_balanced_braces() }
+            if (p.cur() is .Semi) || (p.cur() is .Comma) { p.advance() }
+            continue
+        }
+
+        // Property `prop: Type;`
+        let pty: DtsType = if p.cur() is .Colon {
+            p.advance()
+            let parsed_t = p.parse_dts_type()
+            if optional {
+                match parsed_t {
+                    .Nullable(_) => parsed_t,
+                    _ => .Nullable(Box.new(move parsed_t)),
+                }
+            } else {
+                parsed_t
+            }
+        } else {
+            .Any
+        }
+        if !is_private && mname != "prototype" {
+            iface.props.push(DtsProp {
+                js_name: mname.clone(),
+                snake_name: camel_to_snake(mname),
+                optional,
+                readonly: is_readonly,
+                ty: move pty,
+            })
+        }
+        if (p.cur() is .Semi) || (p.cur() is .Comma) {
+            p.advance()
+        } else if !(p.cur() is .RBrace) {
+            p.skip_to_stmt_end()
+        }
+    }
+
+    if p.cur() is .RBrace {
+        p.advance()
+    }
+}
+
+priv fn merge_dts_interface(mut map: Map<str, DtsInterface>, move incoming: DtsInterface) {
+    if map.get_cloned(incoming.name) is .Some(existing) {
+        let ex_ext = existing.extends_list
+        for i in 0..incoming.extends_list.len() {
+            push_unique_str(mut ex_ext, incoming.extends_list[i])
+        }
+        let ex_props = existing.props
+        for i in 0..incoming.props.len() {
+            let exists_p = false
+            for j in 0..ex_props.len() {
+                if ex_props[j].js_name == incoming.props[i].js_name {
+                    exists_p = true
+                }
+            }
+            if !exists_p {
+                ex_props.push(incoming.props[i].clone())
+            }
+        }
+        let ex_methods = existing.methods
+        for i in 0..incoming.methods.len() {
+            ex_methods.push(incoming.methods[i].clone())
+        }
+        let tps = if existing.type_params.len() > 0 { existing.type_params } else { incoming.type_params }
+        map.insert(
+            incoming.name.clone(),
+            DtsInterface {
+                name: incoming.name,
+                type_params: tps,
+                extends_list: ex_ext,
+                props: ex_props,
+                methods: ex_methods,
+            },
+        )
+    } else {
+        map.insert(incoming.name.clone(), move incoming)
+    }
+}
+
+pub fn parse_dts_into(
+    src: str,
+    mut reg: DtsRegistry,
+    is_npm_pkg: bool,
+    mut npm_out: DtsNpmModule,
+) -> Vec<str> {
+    let (toks, ref_paths) = lex_dts(src)
+    let p = TsParser { toks, pos: 0 }
+    let reexport_specs: Vec<str> = ref_paths
+
+    while !p.at_eof() {
+        if p.cur() is .Semi {
+            p.advance()
+            continue
+        }
+
+        let is_export = false
+        let is_default = false
+        if p.is_ident("export") {
+            is_export = true
+            p.advance()
+            if p.is_ident("default") {
+                is_default = true
+                p.advance()
+            } else if p.cur() is .Eq {
+                // `export = target;`
+                p.advance()
+                if p.take_ident() is .Some(eq_target) {
+                    if is_npm_pkg {
+                        let copied = false
+                        let n_existing = npm_out.fns.len()
+                        for fi in 0..n_existing {
+                            if npm_out.fns[fi].js_name == eq_target {
+                                npm_out.fns.push(DtsMethod {
+                                    js_name: "default",
+                                    snake_name: "default",
+                                    is_new: false,
+                                    params: npm_out.fns[fi].params.clone(),
+                                    ret: npm_out.fns[fi].ret.clone(),
+                                })
+                                copied = true
+                            }
+                        }
+                        if !copied {
+                            npm_out.fns.push(DtsMethod {
+                                js_name: "default",
+                                snake_name: "default",
+                                is_new: false,
+                                params: [DtsParam { name: "args", optional: true, rest: true, ty: .Array(Box.new(.Any)) }],
+                                ret: .Any,
+                            })
+                        }
+                    }
+                }
+                p.skip_to_stmt_end()
+                continue
+            }
+        }
+        if p.is_ident("declare") {
+            p.advance()
+        }
+        if p.is_ident("abstract") {
+            p.advance()
+        }
+
+        // `export default existingIdent;`
+        if is_default && (p.cur() is .Ident(def_id))
+            && !p.is_ident("function") && !p.is_ident("class") && !p.is_ident("interface") && !p.is_ident("abstract")
+        {
+            let target_id = def_id.clone()
+            p.advance()
+            if is_npm_pkg {
+                let copied = false
+                let n_existing = npm_out.fns.len()
+                for fi in 0..n_existing {
+                    if npm_out.fns[fi].js_name == target_id {
+                        npm_out.fns.push(DtsMethod {
+                            js_name: "default",
+                            snake_name: "default",
+                            is_new: false,
+                            params: npm_out.fns[fi].params.clone(),
+                            ret: npm_out.fns[fi].ret.clone(),
+                        })
+                        copied = true
+                    }
+                }
+                if !copied {
+                    npm_out.fns.push(DtsMethod {
+                        js_name: "default",
+                        snake_name: "default",
+                        is_new: false,
+                        params: [DtsParam { name: "args", optional: true, rest: true, ty: .Array(Box.new(.Any)) }],
+                        ret: .Any,
+                    })
+                }
+            }
+            p.skip_to_stmt_end()
+            continue
+        }
+
+        // `export * from "./sub"` or `export { a, b } from "./sub"`
+        if is_export && ((p.cur() is .Other) || (p.cur() is .LBrace) || p.is_ident("type")) {
+            if p.is_ident("type") && ((p.peek_at(1) is .LBrace) || (p.peek_at(1) is .Other)) {
+                p.advance()
+            }
+            if (p.cur() is .LBrace) || (p.cur() is .Other) {
+                if p.cur() is .LBrace {
+                    p.skip_balanced_braces()
+                } else {
+                    p.advance()
+                    if p.is_ident("as") {
+                        p.advance()
+                        let _ = p.take_ident()
+                    }
+                }
+                if p.is_ident("from") {
+                    p.advance()
+                    if p.cur() is .StrLit(spec) {
+                        reexport_specs.push(spec.clone())
+                        p.advance()
+                    }
+                }
+                if p.cur() is .Semi { p.advance() }
+                continue
+            }
+        }
+
+        if p.is_ident("import") {
+            p.skip_to_stmt_end()
+            continue
+        }
+
+        // `interface Foo<T> extends Bar, Baz { ... }`
+        if p.is_ident("interface") {
+            p.advance()
+            if p.take_ident() is .Some(iname) {
+                let tps = p.parse_type_params()
+                let exts: Vec<str> = []
+                if p.is_ident("extends") {
+                    p.advance()
+                    loop {
+                        let base_t = p.parse_postfix_type()
+                        if base_t is .Named { name: bname, .. } {
+                            exts.push(bname)
+                        }
+                        if p.cur() is .Comma {
+                            p.advance()
+                        } else {
+                            break
+                        }
+                    }
+                }
+                let iface = DtsInterface {
+                    name: iname,
+                    type_params: tps,
+                    extends_list: exts,
+                    props: [],
+                    methods: [],
+                }
+                p.parse_interface_members(mut iface, false)
+                merge_dts_interface(mut reg.interfaces, move iface)
+                continue
+            }
+        }
+
+        // `class Foo<T> extends Bar { ... }`
+        if p.is_ident("class") {
+            p.advance()
+            if p.take_ident() is .Some(cname) {
+                let tps = p.parse_type_params()
+                let exts: Vec<str> = []
+                if p.is_ident("extends") {
+                    p.advance()
+                    let bt = p.parse_postfix_type()
+                    if bt is .Named { name: bn, .. } {
+                        exts.push(bn)
+                    }
+                }
+                if p.is_ident("implements") {
+                    p.advance()
+                    loop {
+                        let _ = p.parse_postfix_type()
+                        if p.cur() is .Comma { p.advance() } else { break }
+                    }
+                }
+                let inst_iface = DtsInterface {
+                    name: cname.clone(),
+                    type_params: tps,
+                    extends_list: exts,
+                    props: [],
+                    methods: [],
+                }
+                p.parse_interface_members(mut inst_iface, true)
+
+                // Separate constructor `new` methods into static object
+                let static_obj = DtsInterface.empty(cname.clone())
+                let inst_methods: Vec<DtsMethod> = []
+                for i in 0..inst_iface.methods.len() {
+                    if inst_iface.methods[i].is_new {
+                        static_obj.methods.push(inst_iface.methods[i].clone())
+                    } else {
+                        inst_methods.push(inst_iface.methods[i].clone())
+                    }
+                }
+                if static_obj.methods.len() == 0 {
+                    // Default zero-arg constructor
+                    static_obj.methods.push(DtsMethod {
+                        js_name: "new",
+                        snake_name: "new",
+                        is_new: true,
+                        params: [],
+                        ret: .Named { name: cname.clone(), args: [] },
+                    })
+                }
+                inst_iface.methods = inst_methods
+                merge_dts_interface(mut reg.interfaces, move inst_iface)
+                if is_npm_pkg {
+                    merge_dts_interface(mut npm_out.static_objs, static_obj.clone())
+                }
+                merge_dts_interface(mut reg.static_objs, move static_obj)
+                continue
+            }
+        }
+
+        // `type Alias<T> = ...;`
+        if p.is_ident("type") {
+            p.advance()
+            if p.take_ident() is .Some(tname) {
+                let _ = p.parse_type_params()
+                if p.cur() is .Eq {
+                    p.advance()
+                    let target_t = p.parse_dts_type()
+                    reg.type_aliases.insert(tname, move target_t)
+                }
+                if p.cur() is .Semi { p.advance() }
+                continue
+            }
+        }
+
+        // `enum Foo { A, B }` -> treat as string/number union or Any
+        if p.is_ident("const") && (p.peek_at(1) is .Ident(nxt)) && nxt == "enum" {
+            p.advance()
+        }
+        if p.is_ident("enum") {
+            p.advance()
+            if p.take_ident() is .Some(ename) {
+                p.skip_balanced_braces()
+                reg.type_aliases.insert(ename, .Num)
+                continue
+            }
+        }
+
+        // `function foo<T>(...): Ret;` or `export default function<T>(...): Ret;`
+        if p.is_ident("function") {
+            p.advance()
+            let fname_opt: Option<str> = if (p.cur() is .LParen) || (p.cur() is .LAngle) {
+                if is_default { .Some("default") } else { .None }
+            } else {
+                p.take_ident()
+            }
+            if fname_opt is .Some(fname) {
+                let _ = p.parse_type_params()
+                let params = p.parse_param_list()
+                let ret: DtsType = if p.cur() is .Colon {
+                    p.advance()
+                    p.parse_dts_type()
+                } else {
+                    .Void
+                }
+                if p.cur() is .Semi { p.advance() }
+                let m = DtsMethod {
+                    js_name: fname.clone(),
+                    snake_name: camel_to_snake(fname),
+                    is_new: false,
+                    params: params.clone(),
+                    ret: ret.clone(),
+                }
+                if is_npm_pkg {
+                    npm_out.fns.push(m)
+                    if is_default && fname != "default" {
+                        npm_out.fns.push(DtsMethod {
+                            js_name: "default",
+                            snake_name: "default",
+                            is_new: false,
+                            params,
+                            ret: move ret,
+                        })
+                    }
+                } else {
+                    let existing = reg.global_fns.get_cloned(m.snake_name) ?? []
+                    existing.push(move m)
+                    reg.global_fns.insert(camel_to_snake(fname), existing)
+                }
+                continue
+            }
+        }
+
+        // `var` / `let` / `const` declarations (including `declare var URL: { new(...): URL; ... }` and `declare var location: Location;`)
+        if p.is_ident("var") || p.is_ident("let") || p.is_ident("const") {
+            p.advance()
+            while !p.at_eof() {
+                let .Some(vname) = p.take_ident() else {
+                    p.skip_to_stmt_end()
+                    break
+                }
+                if p.cur() is .Colon {
+                    p.advance()
+                    if p.cur() is .LBrace {
+                        // Inline object/constructor namespace (`declare var URL: { new(...): URL; parse(...): URL | null; }`)
+                        let sobj = DtsInterface.empty(vname.clone())
+                        p.parse_interface_members(mut sobj, false)
+                        if is_npm_pkg {
+                            merge_dts_interface(mut npm_out.static_objs, sobj.clone())
+                        }
+                        merge_dts_interface(mut reg.static_objs, move sobj)
+                    } else {
+                        let vty = p.parse_dts_type()
+                        // If `vty` is a function type (`export const createClient: (...) => Client`), register as callable function too!
+                        if vty is .Fn { params: fn_ps, ret: fn_ret } {
+                            let fm = DtsMethod {
+                                js_name: vname.clone(),
+                                snake_name: camel_to_snake(vname),
+                                is_new: false,
+                                params: fn_ps.clone(),
+                                ret: fn_ret.get(),
+                            }
+                            if is_npm_pkg {
+                                npm_out.fns.push(fm)
+                            } else {
+                                let existing = reg.global_fns.get_cloned(fm.snake_name) ?? []
+                                existing.push(move fm)
+                                reg.global_fns.insert(camel_to_snake(vname), existing)
+                            }
+                        }
+                        // If `vname` is bound to a `*Constructor` interface (`declare var Date: DateConstructor`), expose static/new methods!
+                        if vty is .Named { name: ctor_iface_name, .. } {
+                            if reg.interfaces.get_cloned(ctor_iface_name) is .Some(cif) {
+                                if cif.methods.len() > 0 {
+                                    let sobj = DtsInterface {
+                                        name: vname.clone(),
+                                        type_params: cif.type_params,
+                                        extends_list: cif.extends_list,
+                                        props: cif.props,
+                                        methods: cif.methods,
+                                    }
+                                    if is_npm_pkg {
+                                        merge_dts_interface(mut npm_out.static_objs, sobj.clone())
+                                    }
+                                    merge_dts_interface(mut reg.static_objs, move sobj)
+                                }
+                            }
+                        }
+                        let prop = DtsProp {
+                            js_name: vname.clone(),
+                            snake_name: camel_to_snake(vname),
+                            optional: false,
+                            readonly: true,
+                            ty: move vty,
+                        }
+                        if is_npm_pkg {
+                            npm_out.props.push(prop)
+                        } else {
+                            reg.global_vars.insert(prop.snake_name.clone(), prop)
+                        }
+                    }
+                } else if p.cur() is .Eq {
+                    p.advance()
+                    p.skip_to_stmt_end()
+                    break
+                }
+                if p.cur() is .Comma {
+                    p.advance()
+                    continue
+                }
+                if p.cur() is .Semi {
+                    p.advance()
+                }
+                break
+            }
+            continue
+        }
+
+        // `namespace Foo { ... }` or `module "foo" { ... }` or `global { ... }`
+        if p.is_ident("namespace") || p.is_ident("module") || p.is_ident("global") {
+            let kw = p.take_ident() ?? ""
+            if kw == "global" && (p.cur() is .LBrace) {
+                p.advance() // step inside `declare global { ... }`
+                continue
+            }
+            if p.take_ident() is .Some(ns_name) {
+                if p.cur() is .LBrace {
+                    // Parse nested functions/consts in namespace as static object!
+                    let ns_obj = DtsInterface.empty(ns_name.clone())
+                    p.parse_namespace_into_static(mut reg, mut ns_obj)
+                    if ns_obj.methods.len() > 0 || ns_obj.props.len() > 0 {
+                        if is_npm_pkg {
+                            merge_dts_interface(mut npm_out.static_objs, ns_obj.clone())
+                        }
+                        merge_dts_interface(mut reg.static_objs, move ns_obj)
+                    }
+                    continue
+                }
+            }
+            p.skip_to_stmt_end()
+            continue
+        }
+
+        if p.cur() is .RBrace {
+            p.advance()
+            continue
+        }
+
+        p.skip_to_stmt_end()
+    }
+
+    reexport_specs
+}
+
+priv fn TsParser.parse_namespace_into_static(mut p: TsParser, mut reg: DtsRegistry, mut ns_obj: DtsInterface) {
+    if !(p.cur() is .LBrace) { return }
+    p.advance()
+    while !p.at_eof() && !(p.cur() is .RBrace) {
+        if p.cur() is .Semi { p.advance(); continue }
+        if p.is_ident("export") { p.advance() }
+        if p.is_ident("declare") { p.advance() }
+        if p.is_ident("function") {
+            p.advance()
+            if p.take_ident() is .Some(fname) {
+                let _ = p.parse_type_params()
+                let params = p.parse_param_list()
+                let ret: DtsType = if p.cur() is .Colon { p.advance(); p.parse_dts_type() } else { .Void }
+                if p.cur() is .Semi { p.advance() }
+                ns_obj.methods.push(DtsMethod {
+                    js_name: fname.clone(),
+                    snake_name: camel_to_snake(fname),
+                    is_new: false,
+                    params,
+                    ret: move ret,
+                })
+                continue
+            }
+        }
+        if p.is_ident("const") || p.is_ident("var") || p.is_ident("let") {
+            p.advance()
+            if p.take_ident() is .Some(vname) {
+                let vty: DtsType = if p.cur() is .Colon { p.advance(); p.parse_dts_type() } else { .Any }
+                if p.cur() is .Semi { p.advance() }
+                ns_obj.props.push(DtsProp {
+                    js_name: vname.clone(),
+                    snake_name: camel_to_snake(vname),
+                    optional: false,
+                    readonly: true,
+                    ty: move vty,
+                })
+                continue
+            }
+        }
+        if p.is_ident("interface") {
+            p.advance()
+            if p.take_ident() is .Some(iname) {
+                let tps = p.parse_type_params()
+                let iface = DtsInterface { name: iname, type_params: tps, extends_list: [], props: [], methods: [] }
+                p.parse_interface_members(mut iface, false)
+                merge_dts_interface(mut reg.interfaces, move iface)
+                continue
+            }
+        }
+        p.skip_to_stmt_end()
+    }
+    if p.cur() is .RBrace { p.advance() }
+}
+
+// =========================================================================
+// `node_modules` & `package.json` `.d.ts` Resolution
+// =========================================================================
+
+priv fn extract_json_string_field(json_src: str, key: str) -> Option<str> {
+    let needle = "\"${key}\""
+    let pos: u64 = 0
+    while pos < json_src.len() {
+        let rest_v: view str = json_src[pos..json_src.len()]
+        let rel_idx = try { rest_v.to_owned().find(needle)? } catch { _ => return .None }
+        let after = pos + rel_idx + needle.len()
+        let k = after
+        while k < json_src.len() && (json_src.byte(k) == ' ' || json_src.byte(k) == '\t' || json_src.byte(k) == '\r' || json_src.byte(k) == '\n') {
+            k = k + 1
+        }
+        if k < json_src.len() && json_src.byte(k) == ':' {
+            k = k + 1
+            while k < json_src.len() && (json_src.byte(k) == ' ' || json_src.byte(k) == '\t' || json_src.byte(k) == '\r' || json_src.byte(k) == '\n') {
+                k = k + 1
+            }
+            if k < json_src.len() && json_src.byte(k) == '"' {
+                let end = k + 1
+                while end < json_src.len() && json_src.byte(end) != '"' {
+                    if json_src.byte(end) == '\\' && end + 1 < json_src.len() {
+                        end = end + 2
+                    } else {
+                        end = end + 1
+                    }
+                }
+                if end < json_src.len() {
+                    let val_v: view str = json_src[k + 1..end]
+                    return .Some(val_v.to_owned())
+                }
+            }
+        }
+        pos = after
+    }
+    .None
+}
+
+priv fn resolve_dts_in_pkg_dir(pkg_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let pkg_json_path = std.path.join(pkg_dir, "package.json")
+    if (try { std.sys.Fs.exists(pkg_json_path)? } catch { _ => false }) {
+        let pjson_opt: Option<str> = try { .Some(std.sys.Fs.read_text(pkg_json_path)?) } catch { _ => .None }
+        if pjson_opt is .Some(pjson) {
+            if extract_json_string_field(pjson, "types") is .Some(rel_t) {
+                let c = std.path.normalize(std.path.join(pkg_dir, rel_t))
+                if (try { std.sys.Fs.exists(c)? } catch { _ => false }) {
+                    return .Some(c)
+                }
+            }
+            if extract_json_string_field(pjson, "typings") is .Some(rel_t2) {
+                let c = std.path.normalize(std.path.join(pkg_dir, rel_t2))
+                if (try { std.sys.Fs.exists(c)? } catch { _ => false }) {
+                    return .Some(c)
+                }
+            }
+        }
+    }
+    let idx1 = std.path.normalize(std.path.join(pkg_dir, "index.d.ts"))
+    if (try { std.sys.Fs.exists(idx1)? } catch { _ => false }) {
+        return .Some(idx1)
+    }
+    let idx2 = std.path.normalize(std.path.join(pkg_dir, "index.d.mts"))
+    if (try { std.sys.Fs.exists(idx2)? } catch { _ => false }) {
+        return .Some(idx2)
+    }
+    .None
+}
+
+priv fn definitely_typed_name(spec: str) -> str {
+    if spec.starts_with("@") {
+        let rest: view str = spec[1..spec.len()]
+        rest.to_owned().replace("/", "__")
+    } else {
+        spec.clone()
+    }
+}
+
+pub fn resolve_npm_dts_path(start_dir: str, spec: str) -> Option<(str, bool)> needs { std.sys.Fs } {
+    // Returns `(dts_file_path, is_ambient_only)`
+    if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with("/") {
+        let direct = if spec.starts_with("/") { spec.clone() } else { std.path.normalize(std.path.join(start_dir, spec)) }
+        if direct.ends_with(".d.ts") || direct.ends_with(".d.mts") {
+            if (try { std.sys.Fs.exists(direct)? } catch { _ => false }) {
+                return .Some((direct, true))
+            }
+        }
+        // Check sibling `.d.ts` for relative `.js` / `.mjs` imports (`import "./helper.js" as helper` -> `./helper.d.ts`)
+        if direct.ends_with(".js") {
+            let stem: view str = direct[0..direct.len() - 3]
+            let sibling_dts = "${stem.to_owned()}.d.ts"
+            if (try { std.sys.Fs.exists(sibling_dts)? } catch { _ => false }) {
+                return .Some((sibling_dts, false))
+            }
+        }
+        if direct.ends_with(".mjs") {
+            let stem: view str = direct[0..direct.len() - 4]
+            let sibling_dmts = "${stem.to_owned()}.d.mts"
+            if (try { std.sys.Fs.exists(sibling_dmts)? } catch { _ => false }) {
+                return .Some((sibling_dmts, false))
+            }
+            let sibling_dts = "${stem.to_owned()}.d.ts"
+            if (try { std.sys.Fs.exists(sibling_dts)? } catch { _ => false }) {
+                return .Some((sibling_dts, false))
+            }
+        }
+        let with_ext = "${direct}.d.ts"
+        if (try { std.sys.Fs.exists(with_ext)? } catch { _ => false }) {
+            return .Some((with_ext, false))
+        }
+        if resolve_dts_in_pkg_dir(direct) is .Some(found_dir_dts) {
+            return .Some((found_dir_dts, false))
+        }
+        return .None
+    }
+
+    let is_ambient = spec.starts_with("@types/") || spec.ends_with(".d.ts") || spec.ends_with(".d.mts")
+    let cur = std.path.normalize(start_dir)
+    loop (d: str = cur, depth: u32 = 0) {
+        if depth > 24 { break .None }
+        let nm = std.path.join(d, "node_modules")
+        if (try { std.sys.Fs.exists(nm)? } catch { _ => false }) {
+            let target = std.path.join(nm, spec)
+            // 1. Direct `.d.ts` file inside node_modules (e.g. `typescript/lib/lib.dom.d.ts`)
+            if (target.ends_with(".d.ts") || target.ends_with(".d.mts")) && (try { std.sys.Fs.exists(target)? } catch { _ => false }) {
+                return .Some((std.path.normalize(target), true))
+            }
+            let target_dts = "${target}.d.ts"
+            if (try { std.sys.Fs.exists(target_dts)? } catch { _ => false }) {
+                return .Some((std.path.normalize(target_dts), is_ambient))
+            }
+            // 2. Package directory `node_modules/<spec>`
+            if resolve_dts_in_pkg_dir(target) is .Some(found) {
+                return .Some((found, is_ambient))
+            }
+            // 3. DefinitelyTyped fallback `node_modules/@types/<spec>`
+            if !spec.starts_with("@types/") {
+                let dt_dir = std.path.join(std.path.join(nm, "@types"), definitely_typed_name(spec))
+                if resolve_dts_in_pkg_dir(dt_dir) is .Some(found_dt) {
+                    return .Some((found_dt, false))
+                }
+            }
+        }
+        let parent = try { std.path.parent(d)? } catch { _ => break .None }
+        if parent == d || parent.is_empty() { break .None }
+        continue(parent, depth + 1)
+    }
+}
+
+pub fn resolve_local_js_canon_path(start_dir: str, spec: str) -> Option<str> needs { std.sys.Fs } {
+    if !(spec.starts_with("./") || spec.starts_with("../") || spec.starts_with("/")) {
+        return .None
+    }
+    let direct = if spec.starts_with("/") { spec.clone() } else { std.path.normalize(std.path.join(start_dir, spec)) }
+    if (direct.ends_with(".js") || direct.ends_with(".mjs")) && (try { std.sys.Fs.exists(direct)? } catch { _ => false }) {
+        return .Some(direct)
+    }
+    let with_js = "${direct}.js"
+    if (try { std.sys.Fs.exists(with_js)? } catch { _ => false }) {
+        return .Some(with_js)
+    }
+    let with_mjs = "${direct}.mjs"
+    if (try { std.sys.Fs.exists(with_mjs)? } catch { _ => false }) {
+        return .Some(with_mjs)
+    }
+    .None
+}
+
+/// Resolves an untyped JavaScript module (local `.js`/`.mjs`, browser CDN ESM URL, `node:*`, or untyped npm package in `node_modules`).
+/// Returns `.Some(.Some(canon_js_path))` for a local JS file on disk, `.Some(.None)` for a bare npm/URL specifier, or `.None` if missing.
+pub fn resolve_untyped_js_module(start_dir: str, spec: str) -> Option<Option<str>> needs { std.sys.Fs } {
+    if spec.starts_with("https://") || spec.starts_with("http://") || spec.starts_with("node:") {
+        let none_path: Option<str> = .None
+        return .Some(none_path)
+    }
+    if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with("/") {
+        if resolve_local_js_canon_path(start_dir, spec) is .Some(canon_js) {
+            return .Some(.Some(canon_js))
+        }
+        return .None
+    }
+    let cur = std.path.normalize(start_dir)
+    loop (d: str = cur, depth: u32 = 0) {
+        if depth > 24 { break .None }
+        let nm = std.path.join(d, "node_modules")
+        if (try { std.sys.Fs.exists(nm)? } catch { _ => false }) {
+            let target = std.path.join(nm, spec)
+            let pjson = std.path.join(target, "package.json")
+            let idx_js = std.path.join(target, "index.js")
+            let idx_mjs = std.path.join(target, "index.mjs")
+            let direct_js = "${target}.js"
+            let direct_mjs = "${target}.mjs"
+            if (try { std.sys.Fs.exists(pjson)? } catch { _ => false })
+                || (try { std.sys.Fs.exists(idx_js)? } catch { _ => false })
+                || (try { std.sys.Fs.exists(idx_mjs)? } catch { _ => false })
+                || (try { std.sys.Fs.exists(direct_js)? } catch { _ => false })
+                || (try { std.sys.Fs.exists(direct_mjs)? } catch { _ => false })
+                || ((spec.ends_with(".js") || spec.ends_with(".mjs")) && (try { std.sys.Fs.exists(target)? } catch { _ => false }))
+            {
+                let none_path: Option<str> = .None
+                return .Some(none_path)
+            }
+        }
+        let parent = try { std.path.parent(d)? } catch { _ => break .None }
+        if parent == d || parent.is_empty() { break .None }
+        continue(parent, depth + 1)
+    }
+}
+
+pub fn discover_ambient_web_dts(start_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = std.path.normalize(start_dir)
+    loop (d: str = cur, depth: u32 = 0) {
+        if depth > 24 { break .None }
+        let nm = std.path.join(d, "node_modules")
+        if (try { std.sys.Fs.exists(nm)? } catch { _ => false }) {
+            let at_web = std.path.join(std.path.join(nm, "@types"), "web")
+            if resolve_dts_in_pkg_dir(at_web) is .Some(w_dts) {
+                return .Some(w_dts)
+            }
+            let ts_dom = std.path.join(std.path.join(std.path.join(nm, "typescript"), "lib"), "lib.dom.d.ts")
+            if (try { std.sys.Fs.exists(ts_dom)? } catch { _ => false }) {
+                return .Some(std.path.normalize(ts_dom))
+            }
+        }
+        let parent = try { std.path.parent(d)? } catch { _ => break .None }
+        if parent == d || parent.is_empty() { break .None }
+        continue(parent, depth + 1)
+    }
+}
+
+pub fn load_dts_file_recursive(
+    dts_path: str,
+    mut reg: DtsRegistry,
+    is_npm_pkg: bool,
+    mut npm_out: DtsNpmModule,
+    depth: u32,
+) needs { std.sys.Fs } {
+    if depth > 8 {
+        return
+    }
+    let canon = std.path.normalize(dts_path)
+    if !is_npm_pkg && reg.loaded_files.contains(canon) {
+        return
+    }
+    reg.loaded_files.insert(canon.clone(), true)
+
+    let src_opt: Option<str> = try { .Some(std.sys.Fs.read_text(canon)?) } catch { _ => .None }
+    let .Some(src) = src_opt else { return }
+
+    let reexports = parse_dts_into(src, mut reg, is_npm_pkg, mut npm_out)
+    let base_dir = try { std.path.parent(canon)? } catch { _ => "." }
+
+    for i in 0..reexports.len() {
+        let sub_spec = reexports[i]
+        if sub_spec.starts_with("./") || sub_spec.starts_with("../") {
+            let joined = std.path.normalize(std.path.join(base_dir, sub_spec))
+            let candidate: Option<str> = if (joined.ends_with(".d.ts") || joined.ends_with(".d.mts")) && (try { std.sys.Fs.exists(joined)? } catch { _ => false }) {
+                .Some(joined)
+            } else if joined.ends_with(".js") {
+                let stem: view str = joined[0..joined.len() - 3]
+                let dts_c = "${stem.to_owned()}.d.ts"
+                if (try { std.sys.Fs.exists(dts_c)? } catch { _ => false }) { .Some(dts_c) } else { .None }
+            } else {
+                let c1 = "${joined}.d.ts"
+                if (try { std.sys.Fs.exists(c1)? } catch { _ => false }) {
+                    .Some(c1)
+                } else {
+                    resolve_dts_in_pkg_dir(joined)
+                }
+            }
+            if candidate is .Some(sub_dts) {
+                if !reg.loaded_files.contains(sub_dts) {
+                    load_dts_file_recursive(sub_dts, mut reg, is_npm_pkg, mut npm_out, depth + 1)
+                }
+            }
+        }
+    }
+}

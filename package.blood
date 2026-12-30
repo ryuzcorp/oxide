@@ -1,0 +1,8 @@
+/// Oxide language compiler, checker, formatter, test runner, and bytecode VM.
+Package {
+    name: "oxide"
+    version: "0.1.0"
+    src: "src"
+    entry: "oxide.main"
+    toolchain: "0.0.25"
+}

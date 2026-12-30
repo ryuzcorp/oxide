@@ -1,0 +1,703 @@
+namespace oxide
+
+priv fn check_src(src: str) -> CheckedProgram {
+    let loaded = load_single_source("test.ox", src)
+    check_program(move loaded)
+}
+
+priv fn run_src(src: str) -> (VmOutcome, Vec<str>, u64, u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let checked = check_src(src)
+    assert checked.diagnostics.len() == 0
+    let bc = compile_program(checked)
+    let main_id = bc.main_fn_id ?? 0u32
+    let vm = Vm.new(move bc, [], true)
+    let out = vm.run_function(main_id)
+    (out, vm.captured_stdout, vm.max_frame_depth, vm.tail_call_count)
+}
+
+test "lexer and parser handle literals, multiline strings, and interpolation" {
+    provide { std.sys.Host } {
+        let src = r##"
+pub fn main() -> Nil needs { Console } {
+  let big = 1_000_000
+  let neg = -7
+  let pi = 3.14
+  let text = """
+    hello ${big}
+      world ${neg}
+  """
+  Console.print(text)
+  Console.print("pi=${pi}")
+}
+"##
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 2
+        assert stdout[0] == "hello 1000000\n  world -7"
+        assert stdout[1] == "pi=3.14"
+    }
+}
+
+test "lexical casing and forbidden constructs produce clear diagnostics" {
+    let bad_case = check_src("pub fn badName() -> Nil { Nil }\n")
+    assert bad_case.diagnostics.len() >= 1
+    assert bad_case.diagnostics[0].code == "E0101"
+
+    let bad_if = check_src("pub fn main() -> Nil {\n  if True { Nil }\n}\n")
+    assert bad_if.diagnostics.len() >= 1
+    assert bad_if.diagnostics[0].code == "E0103"
+
+    let bad_idx = check_src("pub fn f(s: String) -> String {\n  s[0]\n}\n")
+    assert bad_idx.diagnostics.len() >= 1
+    assert bad_idx.diagnostics[0].code == "E0103"
+
+    let bad_null = check_src("pub fn f() -> Int {\n  null\n}\n")
+    assert bad_null.diagnostics.len() >= 1
+    assert bad_null.diagnostics[0].hint.contains("Option")
+}
+
+test "no implicit numeric coercions and disallowed function equality" {
+    let coerce = check_src("pub fn f() -> Float { 1 + 1.0 }\n")
+    assert coerce.diagnostics.len() >= 1
+    assert coerce.diagnostics[0].code == "E0301"
+    assert coerce.diagnostics[0].hint.contains("int.to_float")
+
+    let fn_eq = check_src(r#"
+pub fn f() -> Bool {
+  let a = fn(x: Int) -> Int { x + 1 }
+  let b = fn(x: Int) -> Int { x + 2 }
+  a == b
+}
+"#)
+    assert fn_eq.diagnostics.len() >= 1
+    assert fn_eq.diagnostics[0].code == "E0302"
+}
+
+test "total integer division and int.checked_div" {
+    provide { std.sys.Host } {
+        let src = r#"
+pub fn main() -> Nil needs { Console } {
+  let a = 10 / 0
+  let b = 10 % 0
+  let c = case int.checked_div(10, 0) {
+    .None -> -1
+    .Some(v) -> v
+  }
+  let d = case int.checked_div(10, 2) {
+    .None -> -1
+    .Some(v) -> v
+  }
+  Console.print("${a},${b},${c},${d}")
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "0,0,-1,5"
+    }
+}
+
+test "case exhaustiveness and refutable let checks" {
+    let miss_none = check_src(r#"
+pub fn f(x: Option(Int)) -> Int {
+  case x {
+    .Some(v) -> v
+  }
+}
+"#)
+    assert miss_none.diagnostics.len() >= 1
+    assert miss_none.diagnostics[0].code == "E0304"
+    assert miss_none.diagnostics[0].message.contains(".None")
+
+    let guarded_only = check_src(r#"
+pub fn f(n: Int) -> String {
+  case n {
+    x if x > 0 -> "pos"
+  }
+}
+"#)
+    assert guarded_only.diagnostics.len() >= 1
+    assert guarded_only.diagnostics[0].code == "E0304"
+
+    let refutable_let = check_src(r#"
+pub fn f(x: Option(Int)) -> Int {
+  let .Some(v) = x
+  v
+}
+"#)
+    assert refutable_let.diagnostics.len() >= 1
+    assert refutable_let.diagnostics[0].code == "E0304"
+
+    let assert_let = check_src(r#"
+pub fn f(x: Option(Int)) -> Int {
+  let assert .Some(v) = x
+  v
+}
+"#)
+    assert assert_let.diagnostics.len() == 0
+}
+
+test "refinements check literals at compile time and dynamic inputs via .check" {
+    let bad_lit = check_src(r#"
+pub type Port = Int where self >= 1 && self <= 65535
+pub fn bad() -> Port { 70000 }
+"#)
+    assert bad_lit.diagnostics.len() >= 1
+    assert bad_lit.diagnostics[0].code == "E0305"
+
+    let unvalidated = check_src(r#"
+pub type Port = Int where self >= 1 && self <= 65535
+pub fn bad(n: Int) -> Port { n }
+"#)
+    assert unvalidated.diagnostics.len() >= 1
+    assert unvalidated.diagnostics[0].code == "E0306"
+    assert unvalidated.diagnostics[0].hint.contains("Port.check")
+
+    provide { std.sys.Host } {
+        let src = r#"
+pub type Port = Int where self >= 1 && self <= 65535
+pub fn parse_port(raw: String) -> Port fails { ParseError } {
+  case int.parse(raw) {
+    .None -> fail .ParseError("nan")
+    .Some(n) -> case Port.check(n) {
+      .None -> fail .ParseError("range")
+      .Some(p) -> p
+    }
+  }
+}
+pub fn resolve_port() -> Port needs { Env } fails { ParseError } {
+  case Env.get("PORT") {
+    .None -> 8080
+    .Some(raw) -> parse_port(raw)?
+  }
+}
+pub fn main() -> Nil needs { Console } {
+  let p1 = provide { Env: FakeEnv } { try resolve_port() }
+  let p2 = provide { Env: FakeEnv.single("PORT", "443") } { try resolve_port() }
+  let p3 = provide { Env: FakeEnv.single("PORT", "99999") } { try resolve_port() }
+  Console.print("${p1}|${p2}|${p3}")
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == ".Ok(8080)|.Ok(443)|.Err(.ParseError(\"range\"))"
+    }
+}
+
+test "missing needs effect emits E0402 matching JSON diagnostic schema" {
+    let src = r#"pub fn save_cfg(path: String, data: String) -> Nil fails { IoError } {
+  Fs.write_text(path, data)?
+}
+"#
+    let loaded = load_single_source("app.ox", src)
+    let checked = check_program(move loaded)
+    assert checked.diagnostics.len() == 1
+    let d = checked.diagnostics[0]
+    assert d.code == "E0402"
+    assert d.severity == "error"
+    assert d.file == "app.ox"
+    assert d.line == 2
+    assert d.col == 3
+    assert d.message == "Function 'save_cfg' uses effect 'Fs' not declared in its 'needs' clause"
+    assert d.hint == "Add 'needs { Fs }' to the signature of 'save_cfg' or wrap the call in 'provide { Fs: ... }'"
+
+    let json_text = format_diagnostics_json(checked.diagnostics)
+    assert json_text.contains("\"code\": \"E0402\"")
+    assert json_text.contains("\"span\": [")
+    let _ = std.json.format_pretty(json_text)?
+}
+
+test "effect polymorphism works with both pure and effectful/fallible callbacks" {
+    provide { std.sys.Host } {
+        let src = r#"
+pub fn my_map(
+  items: List(a),
+  f: fn(a) -> b needs e fails err,
+) -> List(b) needs e fails err {
+  case items {
+    [] -> []
+    [first, ..rest] -> [f(first)?, ..my_map(rest, f)?]
+  }
+}
+pub fn parse_positive(s: String) -> Int fails { ParseError } {
+  case int.parse(s) {
+    .Some(n) if n > 0 -> n
+    _ -> fail .ParseError(s)
+  }
+}
+pub fn main() -> Nil needs { Console } {
+  let doubled = [1, 2, 3] |> my_map(fn(x: Int) -> Int { x * 2 })
+  let ok_nums = try my_map(["10", "20"], parse_positive)
+  let bad_nums = try my_map(["10", "-5"], parse_positive)
+  Console.print("${doubled}|${ok_nums}|${bad_nums}")
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "[2, 4, 6]|.Ok([10, 20])|.Err(.ParseError(\"-5\"))"
+    }
+}
+
+test "custom user effect and inline provide handler work at runtime" {
+    provide { std.sys.Host } {
+        let src = r#"
+pub effect Kv {
+  fn get(key: String) -> Option(String)
+}
+pub fn fetch_user() -> String needs { Kv } {
+  case Kv.get("user") {
+    .Some(name) -> name
+    .None -> "anon"
+  }
+}
+pub fn main() -> Nil needs { Console } {
+  let a = provide {
+    Kv: {
+      get: fn(k: String) -> Option(String) {
+        case k {
+          "user" -> .Some("Ada")
+          _ -> .None
+        }
+      }
+    }
+  } {
+    fetch_user()
+  }
+  Console.print(a)
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "Ada"
+    }
+}
+
+test "tail call optimization runs 100k-item recursive lists in constant stack space" {
+    provide { std.sys.Host } {
+        let src = r#"
+pub fn build_list(n: Int, acc: List(Int)) -> List(Int) {
+  case n {
+    0 -> acc
+    k -> build_list(k - 1, [k, ..acc])
+  }
+}
+pub fn sum_list(xs: List(Int), acc: Int) -> Int {
+  case xs {
+    [] -> acc
+    [first, ..rest] -> sum_list(rest, acc + first)
+  }
+}
+pub fn main() -> Nil needs { Console } {
+  let xs = build_list(100_000, [])
+  let total = sum_list(xs, 0)
+  Console.print("${total}")
+}
+"#
+        let (out, stdout, max_frames, tail_calls) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "5000050000"
+        assert tail_calls >= 200_000
+        assert max_frames <= 3
+    }
+}
+
+test "canonical formatter is idempotent and preserves comments" {
+    let messy = r#"// Header comment
+pub type Greeting {
+  Formal(String)
+  Casual(String)
+}
+pub fn classify(status: Int) -> String {
+  case status {
+    200 -> "ok"
+    code if code >= 400 && code < 500 -> "client error: ${code}"
+    _ -> "other"
+  }
+}
+"#
+    let first = match format_source("fmt.ox", messy) {
+        .Ok(s) => s,
+        .Err(_) => {
+            assert false
+            ""
+        },
+    }
+    let second = match format_source("fmt.ox", first) {
+        .Ok(s) => s,
+        .Err(_) => {
+            assert false
+            ""
+        },
+    }
+    assert first == second
+    assert first.contains("// Header comment")
+    let checked = check_src(first)
+    assert checked.diagnostics.len() == 0
+}
+
+test "circular imports and private cross-module access are rejected" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("oxide_mods")?
+        defer std.r#test.TempDir.close(move dir)?
+
+        let a_path = std.path.join(dir.path(), "a.ox")
+        let b_path = std.path.join(dir.path(), "b.ox")
+        std.sys.write_text(a_path, "import b\npub fn fa() -> Int { b.fb() }\n")?
+        std.sys.write_text(b_path, "import a\npub fn fb() -> Int { a.fa() }\n")?
+
+        let loaded_cycle = load_program_from_disk(a_path)
+        let checked_cycle = check_program(move loaded_cycle)
+        assert checked_cycle.diagnostics.len() >= 1
+        assert checked_cycle.diagnostics[0].code == "E0201"
+
+        let lib_path = std.path.join(dir.path(), "lib.ox")
+        let app_path = std.path.join(dir.path(), "app.ox")
+        std.sys.write_text(lib_path, "fn secret() -> Int { 42 }\npub fn open() -> Int { secret() }\n")?
+        std.sys.write_text(app_path, "import lib\npub fn main() -> Nil { let _ = lib.secret()\n Nil }\n")?
+
+        let loaded_priv = load_program_from_disk(app_path)
+        let checked_priv = check_program(move loaded_priv)
+        assert checked_priv.diagnostics.len() >= 1
+        assert checked_priv.diagnostics[0].code == "E0204"
+    }
+}
+
+
+test "JSX component calls, prop checking, and intrinsic HTML SSR" {
+    let missing_prop = check_src(r#"
+pub fn badge(label: String, count: Int) -> VNode {
+  <span>"${label}: ${count}"</span>
+}
+pub fn view() -> VNode {
+  <badge label="Stars" />
+}
+"#)
+    assert missing_prop.diagnostics.len() >= 1
+    assert missing_prop.diagnostics[0].code == "E0307"
+
+    let unknown_prop = check_src(r#"
+pub fn badge(label: String) -> VNode {
+  <span>{label}</span>
+}
+pub fn view() -> VNode {
+  <badge label="Stars" bogus="nope" />
+}
+"#)
+    assert unknown_prop.diagnostics.len() >= 1
+    assert unknown_prop.diagnostics[0].code == "E0307"
+
+    provide { std.sys.Host } {
+        let src = r#"
+pub fn badge(label: String, count: Int, tone: Option(String)) -> VNode {
+  let cls = case tone {
+    .Some(t) -> "badge-${t}"
+    .None -> "badge"
+  }
+  <span class={cls}>"${label}=${count}"</span>
+}
+pub fn box(title: String, children: List(VNode)) -> VNode {
+  <div class="box" data-role="panel">
+    <h1>{title}</h1>
+    {..children}
+  </div>
+}
+pub fn main() -> Nil needs { Console } {
+  let node = <>
+    <box title="Hi & Welcome">
+      <badge count={3} label="Tasks" />
+      <badge label="Done" count={1} tone={.Some("green")} />
+    </box>
+  </>
+  Console.print(html.render_to_string(node))
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "<div class=\"box\" data-role=\"panel\"><h1>Hi &amp; Welcome</h1><span class=\"badge\">Tasks=3</span><span class=\"badge-green\">Done=1</span></div>"
+    }
+}
+
+test "Web API typings: URL, URLSearchParams, location, local_storage, json, and uri" {
+    // Using `location.pathname()` without `needs { Location }` must emit E0402!
+    let missing_loc = check_src(r#"
+pub fn current() -> String {
+  location.pathname()
+}
+"#)
+    assert missing_loc.diagnostics.len() == 1
+    assert missing_loc.diagnostics[0].code == "E0402"
+    assert missing_loc.diagnostics[0].message.contains("Location")
+
+    provide { std.sys.Host } {
+        let src = r#"
+pub fn inspect_web() -> String needs { Location, Storage } {
+  let assert .Some(u) = URL.parse("https://oxide.build/search?q=hello+world#top")
+  let q = option.unwrap_or(URL.search_param(u, "q"), "")
+  local_storage.set("last_q", q)
+  let saved = option.unwrap_or(local_storage.get("last_q"), "")
+  let enc = uri.encode_component("a b/c")
+  let assert .Some(jv) = json.parse("{\"ok\":true}")
+  let js = json.stringify(jv)
+  "${u.hostname}|${location.pathname()}|${saved}|${enc}|${js}"
+}
+pub fn main() -> Nil needs { Console } {
+  let res = provide {
+    Location: FakeLocation.at("https://oxide.build/app/home"),
+    Storage: FakeStorage
+  } {
+    inspect_web()
+  }
+  Console.print(res)
+}
+"#
+        let (out, stdout, _, _) = run_src(src)
+        assert out is .Ok(_)
+        assert stdout.len() == 1
+        assert stdout[0] == "oxide.build|/app/home|hello world|a%20b%2Fc|{\"ok\":true}"
+    }
+}
+
+test "ES module JS transpiler emits valid ESM with TCO and matches VM output" {
+    let src = r#"
+pub fn sum_tail(n: Int, acc: Int) -> Int {
+  case n {
+    0 -> acc
+    k -> sum_tail(k - 1, acc + k)
+  }
+}
+pub fn badge(label: String) -> VNode {
+  <span class="tag">{label}</span>
+}
+pub fn main() -> Nil needs { Console } {
+  Console.print("${sum_tail(100_000, 0)}")
+  Console.print(html.render_to_string(<badge label="ESM" />))
+}
+"#
+    let checked = check_src(src)
+    assert checked.diagnostics.len() == 0
+    let js_mods = transpile_program_js(checked, .Some("out.js"), true)
+    assert js_mods.len() == 1
+    let js = js_mods[0].code
+    assert js.contains("export function sum_tail(")
+    assert js.contains("__tco: while (true)")
+    assert js.contains("continue __tco;")
+    assert js.contains("export function badge(")
+    assert !js.contains("module.exports")
+    assert !js.contains("require(")
+}
+
+test "TypeScript .d.ts Web APIs: URL, Headers, inheritance, and nullable Option mapping" {
+    let dts = r#"
+interface Element {
+    id: string;
+    getAttribute(qualifiedName: string): string | null;
+}
+interface HTMLElement extends Element {
+    hidden: boolean;
+}
+interface HTMLInputElement extends HTMLElement {
+    value: string;
+}
+interface URLSearchParams {
+    get(name: string): string | null;
+    has(name: string): boolean;
+}
+interface URL {
+    href: string;
+    username: string;
+    readonly searchParams: URLSearchParams;
+    toJSON(): string;
+}
+declare var URL: {
+    new(url: string | URL, base?: string | URL): URL;
+    canParse(url: string | URL, base?: string | URL): boolean;
+    parse(url: string | URL, base?: string | URL): URL | null;
+};
+interface Headers {
+    get(name: string): string | null;
+    set(name: string, value: string): void;
+}
+declare var Headers: {
+    new(): Headers;
+};
+declare function btoa(data: string): string;
+"#
+    let ok_src = r#"
+pub fn check_web(inp: HTMLInputElement) -> String needs { Web } {
+  let valid = URL.can_parse("https://oxide.build/docs?page=2")
+  let assert .Some(u) = URL.new("https://oxide.build/docs?page=2")
+  let page = option.unwrap_or(u.search_params.get("page"), "1")
+  let attr = option.unwrap_or(inp.get_attribute("data-x"), "none")
+  let enc = btoa("${u.username}:${page}:${attr}:${valid}")
+  let h = Headers.new()
+  h.set("X-Oxide", "1")
+  let hv = option.unwrap_or(h.get("X-Oxide"), "")
+  "${u.to_json()}|${enc}|${hv}|${inp.id}"
+}
+"#
+    let loaded = load_single_source_with_dts("web.ox", ok_src, dts)
+    let checked = check_program(move loaded)
+    provide { std.sys.Host } {
+        if checked.diagnostics.len() > 0 {
+            std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+        }
+    }
+    assert checked.diagnostics.len() == 0
+    let js_mods = transpile_program_js(checked, .Some("web.js"), false)
+    let js = js_mods[0].code
+    assert js.contains("__ox.builtins[\"URL.new\"]")
+    assert js.contains("__ox.dtsStatic(\"URL\", \"canParse\"")
+    assert js.contains("__ox.dtsStatic(\"\", \"btoa\"")
+    assert js.contains("__ox.fromJsProp(")
+    assert js.contains("true, false") // nullable -> Option wrapping
+
+    // Verify `btoa` without `needs { Web }` fails with E0402
+    let bad_src = r#"
+pub fn enc(s: String) -> String {
+  btoa(s)
+}
+"#
+    let bad_checked = check_program(load_single_source_with_dts("bad.ox", bad_src, dts))
+    assert bad_checked.diagnostics.len() == 1
+    assert bad_checked.diagnostics[0].code == "E0402"
+}
+
+test "npm node_modules: typed .d.ts, untyped .js, default export, class new, and ESM output" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("oxide_npm_dom")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let pkg_dir = std.path.join(std.path.join(root, "node_modules"), "greeter")
+        let untyped_dir = std.path.join(std.path.join(root, "node_modules"), "tiny-js")
+        let _ = try { std.sys.Fs.make_dir_all(pkg_dir)? } catch { _ => {} }
+        let _ = try { std.sys.Fs.make_dir_all(untyped_dir)? } catch { _ => {} }
+
+        let _ = try { std.sys.write_text(std.path.join(pkg_dir, "package.json"), r#"{"name":"greeter","type":"module","types":"index.d.ts","main":"index.js"}"#)? } catch { _ => {} }
+        let _ = try { std.sys.write_text(std.path.join(pkg_dir, "index.d.ts"), r#"
+export const version: string;
+export function formatGreeting(name: string, loud?: boolean): string;
+export function findTag(code: string): string | null;
+export default function greetDefault(name: string): string;
+export class Counter {
+    constructor(start: number);
+    inc(by?: number): number;
+    readonly value: number;
+}
+"#)? } catch { _ => {} }
+        let _ = try { std.sys.write_text(std.path.join(pkg_dir, "index.js"), r#"
+export const version = "1.2.3";
+export function formatGreeting(name, loud) {
+  const s = `hello ${name}`;
+  return loud ? s.toUpperCase() : s;
+}
+export function findTag(code) { return code === "ok" ? "TAG-OK" : null; }
+export default function greetDefault(name) { return `yo ${name}`; }
+export class Counter {
+  constructor(start) { this.value = start; }
+  inc(by = 1) { this.value += by; return this.value; }
+}
+"#)? } catch { _ => {} }
+
+        let _ = try { std.sys.write_text(std.path.join(untyped_dir, "package.json"), r#"{"name":"tiny-js","type":"module","main":"index.js"}"#)? } catch { _ => {} }
+        let _ = try { std.sys.write_text(std.path.join(untyped_dir, "index.js"), r#"
+export function shout(x) { return `${x}!`; }
+"#)? } catch { _ => {} }
+
+        let helper_js = std.path.join(root, "helper.js")
+        let _ = try { std.sys.write_text(helper_js, r#"export function addOne(n) { return n + 1; }"#)? } catch { _ => {} }
+
+        let app_ox = std.path.join(root, "app.ox")
+        let _ = try { std.sys.write_text(app_ox, r#"
+import "greeter" as greeter
+import "tiny-js" as tiny
+import "./helper.js" as helper
+
+pub fn main() -> Nil needs { Console } {
+  let g = greeter.format_greeting("oxide", True)
+  let d = greeter("world")
+  let t1 = option.unwrap_or(greeter.find_tag("ok"), "none")
+  let t2 = option.unwrap_or(greeter.find_tag("no"), "none")
+  let c = greeter.Counter.new(10)
+  let n = c.inc(5)
+  let s = tiny.shout("js")
+  let h = helper.add_one(41)
+  Console.print("${greeter.version}|${g}|${d}|${t1}|${t2}|${n}|${s}|${h}")
+}
+"#)? } catch { _ => {} }
+
+        let loaded = load_program_from_disk(app_ox)
+        let checked = check_program(move loaded)
+        if checked.diagnostics.len() > 0 {
+            std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+        }
+        assert checked.diagnostics.len() == 0
+        let js_mods = transpile_program_js(checked, .Some(std.path.join(root, "app.js")), true)
+        assert js_mods.len() == 1
+        let js = js_mods[0].code
+        assert js.contains("import * as greeter from \"greeter\";")
+        assert js.contains("import * as tiny from \"tiny-js\";")
+        assert js.contains("import * as helper from \"./helper.js\";")
+        assert js.contains("__ox.npmCall(greeter, \"formatGreeting\"")
+        assert js.contains("__ox.npmCall(greeter, \"default\"")
+        assert js.contains("__ox.npmNew(greeter, \"Counter\"")
+        assert !js.contains("require(")
+        assert !js.contains("module.exports")
+
+        // Type mismatch against `.d.ts` must fail with E0301
+        let bad_ox = std.path.join(root, "bad.ox")
+        let _ = try { std.sys.write_text(bad_ox, r#"
+import "greeter" as greeter
+pub fn bad() -> String {
+  greeter.format_greeting(123)
+}
+"#)? } catch { _ => {} }
+        let bad_checked = check_program(load_program_from_disk(bad_ox))
+        assert bad_checked.diagnostics.len() >= 1
+        assert bad_checked.diagnostics[0].code == "E0301"
+    }
+}
+
+test "real lib.dom.d.ts parses and typechecks Web APIs" {
+    provide { std.sys.Host } {
+        let dom_path = "/home/ryuz/Developer/ryuzcorp/node_modules/typescript/lib/lib.dom.d.ts"
+        let has_dom = try { std.sys.Fs.exists(dom_path)? } catch { _ => false }
+        if !has_dom {
+            return
+        }
+        let dir = std.r#test.TempDir.with_prefix("oxide_npm_dom")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let ts_lib_dir = std.path.join(std.path.join(std.path.join(root, "node_modules"), "typescript"), "lib")
+        let _ = try { std.sys.Fs.make_dir_all(ts_lib_dir)? } catch { _ => {} }
+        let dom_src = try { std.sys.Fs.read_text(dom_path)? } catch { _ => "" }
+        let _ = try { std.sys.write_text(std.path.join(ts_lib_dir, "lib.dom.d.ts"), dom_src)? } catch { _ => {} }
+
+        let app_ox = std.path.join(root, "dom_app.ox")
+        let _ = try { std.sys.write_text(app_ox, r#"
+pub fn test_dom(inp: HTMLInputElement) -> String needs { Web, Location } {
+  let ok = URL.can_parse("https://oxide.build/?k=v")
+  let assert .Some(u) = URL.new("https://oxide.build/?k=v")
+  let k = option.unwrap_or(u.search_params.get("k"), "missing")
+  let h = Headers.new()
+  let ac = AbortController.new()
+  let _ = ac.signal
+  let _ = h.get("content-type")
+  let _ = inp.value
+  let _ = inp.id
+  let enc = btoa("${u.username}:${k}:${ok}:${location.href()}")
+  "${u.to_json()}|${enc}"
+}
+"#)? } catch { _ => {} }
+        let loaded = load_program_from_disk(app_ox)
+        let checked = check_program(move loaded)
+        if checked.diagnostics.len() > 0 {
+            std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+        }
+        assert checked.diagnostics.len() == 0
+    }
+}

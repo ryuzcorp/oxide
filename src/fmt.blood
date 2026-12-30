@@ -1,0 +1,679 @@
+namespace oxide
+
+priv struct Formatter {
+    out: str,
+    indent: u32,
+    comments: Vec<Comment>,
+    comment_idx: u64,
+}
+
+priv fn Formatter.new(move comments: Vec<Comment>) -> Formatter {
+    Formatter {
+        out: "",
+        indent: 0,
+        comments,
+        comment_idx: 0,
+    }
+}
+
+priv fn Formatter.write(mut f: Formatter, s: str) {
+    f.out.push(s)
+}
+
+priv fn Formatter.write_indent(mut f: Formatter) {
+    for _ in 0..f.indent {
+        f.out.push("  ")
+    }
+}
+
+priv fn Formatter.emit_comments_before(mut f: Formatter, byte_pos: u32) {
+    while f.comment_idx < f.comments.len() {
+        let c = f.comments[f.comment_idx]
+        if c.span.start < byte_pos {
+            f.write_indent()
+            f.write(c.text)
+            f.write("\n")
+            f.comment_idx = f.comment_idx + 1
+        } else {
+            break
+        }
+    }
+}
+
+priv fn Formatter.emit_remaining_comments(mut f: Formatter) {
+    while f.comment_idx < f.comments.len() {
+        let c = f.comments[f.comment_idx]
+        f.write_indent()
+        f.write(c.text)
+        f.write("\n")
+        f.comment_idx = f.comment_idx + 1
+    }
+}
+
+priv fn escape_str_text(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 4)
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == '\n' {
+            b.push_str("\\n")
+        } else if ch == '\r' {
+            b.push_str("\\r")
+        } else if ch == '\t' {
+            b.push_str("\\t")
+        } else if ch == '\\' {
+            b.push_str("\\\\")
+        } else if ch == '"' {
+            b.push_str("\\\"")
+        } else if ch == '$' && i + 1 < s.len() && s.byte(i + 1) == '{' {
+            b.push_str("\\$")
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move b)? } catch { _ => s.clone() }
+}
+
+priv fn Formatter.fmt_effect_set(mut f: Formatter, es: EffectSet) {
+    match es {
+        .Empty => {},
+        .Var { name, .. } => f.write(name),
+        .List { items, .. } => {
+            f.write("{ ")
+            for i in 0..items.len() {
+                if i > 0 { f.write(", ") }
+                f.fmt_type_expr(items[i])
+            }
+            f.write(" }")
+        },
+    }
+}
+
+priv fn Formatter.fmt_effect_clause_inline(mut f: Formatter, ec: EffectClause) {
+    if !(ec.needs_set is .Empty) {
+        f.write(" needs ")
+        f.fmt_effect_set(ec.needs_set)
+    }
+    if !(ec.fails_set is .Empty) {
+        f.write(" fails ")
+        f.fmt_effect_set(ec.fails_set)
+    }
+}
+
+priv fn Formatter.fmt_type_expr(mut f: Formatter, te: TypeExpr) {
+    match te.kind {
+        .Var(v) => f.write(v),
+        .Named { module, name, args } => {
+            if module is .Some(m) {
+                f.write(m)
+                f.write(".")
+            }
+            f.write(name)
+            if args.len() > 0 {
+                f.write("(")
+                for i in 0..args.len() {
+                    if i > 0 { f.write(", ") }
+                    f.fmt_type_expr(args[i])
+                }
+                f.write(")")
+            }
+        },
+        .Fn { params, ret, effects } => {
+            f.write("fn(")
+            for i in 0..params.len() {
+                if i > 0 { f.write(", ") }
+                f.fmt_type_expr(params[i])
+            }
+            f.write(") -> ")
+            f.fmt_type_expr(ret.view())
+            f.fmt_effect_clause_inline(effects)
+        },
+    }
+}
+
+priv fn Formatter.fmt_pattern(mut f: Formatter, pat: Pattern) {
+    match pat.kind {
+        .Wildcard => f.write("_"),
+        .Int { raw, .. } => f.write(raw),
+        .Str(s) => {
+            f.write("\"")
+            f.write(escape_str_text(s))
+            f.write("\"")
+        },
+        .Bool(true) => f.write("True"),
+        .Bool(false) => f.write("False"),
+        .Nil => f.write("Nil"),
+        .Var(name) => f.write(name),
+        .Variant { name, args } => {
+            f.write(".")
+            f.write(name)
+            if args.len() > 0 {
+                f.write("(")
+                for i in 0..args.len() {
+                    if i > 0 { f.write(", ") }
+                    f.fmt_pattern(args[i])
+                }
+                f.write(")")
+            }
+        },
+        .List { elems, rest, .. } => {
+            f.write("[")
+            for i in 0..elems.len() {
+                if i > 0 { f.write(", ") }
+                f.fmt_pattern(elems[i])
+            }
+            if rest is .Some(r) {
+                if elems.len() > 0 { f.write(", ") }
+                f.write("..")
+                f.write(r)
+            }
+            f.write("]")
+        },
+    }
+}
+
+priv fn binop_str(op: BinOp) -> str {
+    match op {
+        .Pipe => "|>",
+        .And => "&&",
+        .Or => "||",
+        .Eq => "==",
+        .Neq => "!=",
+        .Lt => "<",
+        .Lte => "<=",
+        .Gt => ">",
+        .Gte => ">=",
+        .Add => "+",
+        .Sub => "-",
+        .Mul => "*",
+        .Div => "/",
+        .Mod => "%",
+    }
+}
+
+priv fn Formatter.fmt_block_body(mut f: Formatter, blk: Block) {
+    let has_content = blk.stmts.len() > 0 || (blk.tail is .Some(_))
+    if !has_content {
+        f.write("{}")
+        return
+    }
+    f.write("{\n")
+    f.indent = f.indent + 1
+    for i in 0..blk.stmts.len() {
+        match blk.stmts[i] {
+            .Let { is_assert, pat, value, span } => {
+                f.emit_comments_before(span.start)
+                f.write_indent()
+                if is_assert {
+                    f.write("let assert ")
+                } else {
+                    f.write("let ")
+                }
+                f.fmt_pattern(pat)
+                f.write(" = ")
+                f.fmt_expr(value)
+                f.write("\n")
+            },
+            .Assert { cond, span } => {
+                f.emit_comments_before(span.start)
+                f.write_indent()
+                f.write("assert ")
+                f.fmt_expr(cond)
+                f.write("\n")
+            },
+            .Expr(e) => {
+                f.emit_comments_before(e.span.start)
+                f.write_indent()
+                f.fmt_expr(e)
+                f.write("\n")
+            },
+        }
+    }
+    if blk.tail is .Some(tb) {
+        let te = tb.view()
+        f.emit_comments_before(te.span.start)
+        f.write_indent()
+        f.fmt_expr(te)
+        f.write("\n")
+    }
+    f.emit_comments_before(blk.span.end)
+    f.indent = f.indent - 1
+    f.write_indent()
+    f.write("}")
+}
+
+priv fn Formatter.fmt_expr(mut f: Formatter, expr: Expr) {
+    match expr.kind {
+        .Int { raw, .. } => f.write(raw),
+        .Float { raw, .. } => f.write(raw),
+        .Bool(true) => f.write("True"),
+        .Bool(false) => f.write("False"),
+        .Nil => f.write("Nil"),
+        .Str { parts, multiline, raw } => {
+            if multiline {
+                f.write(raw)
+            } else {
+                f.write("\"")
+                for i in 0..parts.len() {
+                    match parts[i] {
+                        .Lit(s) => f.write(escape_str_text(s)),
+                        .Interp(sub) => {
+                            f.write("$${")
+                            f.fmt_expr(sub)
+                            f.write("}")
+                        },
+                    }
+                }
+                f.write("\"")
+            }
+        },
+        .Ident(name) => f.write(name),
+        .TypeIdent(name) => f.write(name),
+        .Variant { name, args } => {
+            f.write(".")
+            f.write(name)
+            if args.len() > 0 {
+                f.write("(")
+                for i in 0..args.len() {
+                    if i > 0 { f.write(", ") }
+                    f.fmt_expr(args[i])
+                }
+                f.write(")")
+            }
+        },
+        .List { elems, spread } => {
+            f.write("[")
+            for i in 0..elems.len() {
+                if i > 0 { f.write(", ") }
+                f.fmt_expr(elems[i])
+            }
+            if spread is .Some(sb) {
+                if elems.len() > 0 { f.write(", ") }
+                f.write("..")
+                f.fmt_expr(sb.view())
+            }
+            f.write("]")
+        },
+        .FnLit { params, ret, effects, body } => {
+            f.write("fn(")
+            for i in 0..params.len() {
+                if i > 0 { f.write(", ") }
+                f.write(params[i].name)
+                if params[i].ty is .Some(te) {
+                    f.write(": ")
+                    f.fmt_type_expr(te)
+                }
+            }
+            f.write(")")
+            if ret is .Some(rt) {
+                f.write(" -> ")
+                f.fmt_type_expr(rt)
+            }
+            f.fmt_effect_clause_inline(effects)
+            f.write(" ")
+            f.fmt_block_body(body)
+        },
+        .HandlerLit { ops } => {
+            if ops.len() == 0 {
+                f.write("{}")
+            } else {
+                f.write("{\n")
+                f.indent = f.indent + 1
+                for i in 0..ops.len() {
+                    f.write_indent()
+                    f.write(ops[i].name)
+                    f.write(": ")
+                    f.fmt_expr(ops[i].value)
+                    if i + 1 < ops.len() {
+                        f.write(",")
+                    }
+                    f.write("\n")
+                }
+                f.indent = f.indent - 1
+                f.write_indent()
+                f.write("}")
+            }
+        },
+        .Unary { op, expr: inner } => {
+            match op {
+                .Not => f.write("!"),
+                .Neg => f.write("-"),
+                .Try => f.write("try "),
+                .Fail => f.write("fail "),
+            }
+            f.fmt_expr(inner.view())
+        },
+        .Binary { op, left, right } => {
+            f.fmt_expr(left.view())
+            f.write(" ")
+            f.write(binop_str(op))
+            f.write(" ")
+            f.fmt_expr(right.view())
+        },
+        .Call { callee, args } => {
+            f.fmt_expr(callee.view())
+            f.write("(")
+            for i in 0..args.len() {
+                if i > 0 { f.write(", ") }
+                f.fmt_expr(args[i])
+            }
+            f.write(")")
+        },
+        .Field { target, name, .. } => {
+            f.fmt_expr(target.view())
+            f.write(".")
+            f.write(name)
+        },
+        .Propagate(inner) => {
+            f.fmt_expr(inner.view())
+            f.write("?")
+        },
+        .Case { scrutinee, arms } => {
+            f.write("case ")
+            f.fmt_expr(scrutinee.view())
+            f.write(" {\n")
+            f.indent = f.indent + 1
+            for i in 0..arms.len() {
+                let arm = arms[i]
+                f.emit_comments_before(arm.span.start)
+                f.write_indent()
+                f.fmt_pattern(arm.pat)
+                if arm.guard is .Some(g) {
+                    f.write(" if ")
+                    f.fmt_expr(g)
+                }
+                f.write(" -> ")
+                f.fmt_expr(arm.body)
+                f.write("\n")
+            }
+            f.emit_comments_before(expr.span.end)
+            f.indent = f.indent - 1
+            f.write_indent()
+            f.write("}")
+        },
+        .Provide { providers, body } => {
+            f.write("provide { ")
+            for i in 0..providers.len() {
+                if i > 0 { f.write(", ") }
+                f.write(providers[i].effect_name)
+                f.write(": ")
+                f.fmt_expr(providers[i].value)
+            }
+            f.write(" } ")
+            f.fmt_block_body(body)
+        },
+        .JsxElement { module, tag, attrs, children, self_closing, .. } => {
+            f.write("<")
+            if module is .Some(m) {
+                f.write(m)
+                f.write(".")
+            }
+            f.write(tag)
+            for i in 0..attrs.len() {
+                f.write(" ")
+                f.write(attrs[i].name)
+                if attrs[i].value is .Some(aval) {
+                    f.write("=")
+                    let is_plain_str = match aval.kind {
+                        .Str { multiline, .. } => !multiline,
+                        _ => false,
+                    }
+                    if is_plain_str {
+                        f.fmt_expr(aval)
+                    } else {
+                        f.write("{")
+                        f.fmt_expr(aval)
+                        f.write("}")
+                    }
+                }
+            }
+            if self_closing && children.len() == 0 {
+                f.write(" />")
+            } else {
+                f.write(">")
+                f.fmt_jsx_children(children)
+                f.write("</")
+                if module is .Some(m) {
+                    f.write(m)
+                    f.write(".")
+                }
+                f.write(tag)
+                f.write(">")
+            }
+        },
+        .JsxFragment { children } => {
+            f.write("<>")
+            f.fmt_jsx_children(children)
+            f.write("</>")
+        },
+        .Block(blk) => {
+            f.fmt_block_body(blk)
+        },
+        .Paren(inner) => {
+            f.write("(")
+            f.fmt_expr(inner.view())
+            f.write(")")
+        },
+    }
+}
+
+priv fn Formatter.fmt_jsx_child(mut f: Formatter, ch: JsxChild) {
+    match ch {
+        .Element(el) => f.fmt_expr(el),
+        .Text { value, .. } => {
+            f.write("\"")
+            f.write(escape_str_text(value))
+            f.write("\"")
+        },
+        .Expr { expr: e, .. } => {
+            f.write("{")
+            f.fmt_expr(e)
+            f.write("}")
+        },
+        .Spread { expr: e, .. } => {
+            f.write("{..")
+            f.fmt_expr(e)
+            f.write("}")
+        },
+    }
+}
+
+priv fn Formatter.fmt_jsx_children(mut f: Formatter, children: [JsxChild]) {
+    if children.len() == 0 {
+        return
+    }
+    if children.len() == 1 {
+        let is_nested_el = children[0] is .Element(_)
+        if !is_nested_el {
+            f.fmt_jsx_child(children[0])
+            return
+        }
+    }
+    f.write("\n")
+    f.indent = f.indent + 1
+    for i in 0..children.len() {
+        f.write_indent()
+        f.fmt_jsx_child(children[i])
+        f.write("\n")
+    }
+    f.indent = f.indent - 1
+    f.write_indent()
+}
+
+priv fn Formatter.fmt_item(mut f: Formatter, item: Item) {
+    match item {
+        .Import(imp) => {
+            f.emit_comments_before(imp.span.start)
+            f.write("import ")
+            if imp.package_spec is .Some(spec) {
+                f.write("\"")
+                f.write(escape_str_text(spec))
+                f.write("\"")
+            } else {
+                for i in 0..imp.path.len() {
+                    if i > 0 { f.write(".") }
+                    f.write(imp.path[i])
+                }
+            }
+            if imp.alias is .Some(al) {
+                f.write(" as ")
+                f.write(al)
+            }
+            f.write("\n")
+        },
+        .Type(td) => {
+            f.emit_comments_before(td.span.start)
+            if td.is_pub { f.write("pub ") }
+            f.write("type ")
+            f.write(td.name)
+            if td.params.len() > 0 {
+                f.write("(")
+                for i in 0..td.params.len() {
+                    if i > 0 { f.write(", ") }
+                    f.write(td.params[i])
+                }
+                f.write(")")
+            }
+            match td.kind {
+                .Alias { target, refinement } => {
+                    f.write(" = ")
+                    f.fmt_type_expr(target)
+                    if refinement is .Some(pred) {
+                        f.write(" where ")
+                        f.fmt_expr(pred)
+                    }
+                    f.write("\n")
+                },
+                .Sum(variants) => {
+                    f.write(" {\n")
+                    f.indent = f.indent + 1
+                    for i in 0..variants.len() {
+                        let vd = variants[i]
+                        f.emit_comments_before(vd.span.start)
+                        f.write_indent()
+                        f.write(vd.name)
+                        if vd.fields.len() > 0 {
+                            f.write("(")
+                            for j in 0..vd.fields.len() {
+                                if j > 0 { f.write(", ") }
+                                f.fmt_type_expr(vd.fields[j])
+                            }
+                            f.write(")")
+                        }
+                        f.write("\n")
+                    }
+                    f.emit_comments_before(td.span.end)
+                    f.indent = f.indent - 1
+                    f.write("}\n")
+                },
+            }
+        },
+        .Effect(ed) => {
+            f.emit_comments_before(ed.span.start)
+            if ed.is_pub { f.write("pub ") }
+            f.write("effect ")
+            f.write(ed.name)
+            f.write(" {\n")
+            f.indent = f.indent + 1
+            for i in 0..ed.ops.len() {
+                let op = ed.ops[i]
+                f.emit_comments_before(op.span.start)
+                f.write_indent()
+                f.write("fn ")
+                f.write(op.name)
+                f.write("(")
+                for j in 0..op.params.len() {
+                    if j > 0 { f.write(", ") }
+                    f.write(op.params[j].name)
+                    if op.params[j].ty is .Some(te) {
+                        f.write(": ")
+                        f.fmt_type_expr(te)
+                    }
+                }
+                f.write(") -> ")
+                f.fmt_type_expr(op.ret)
+                f.fmt_effect_clause_inline(op.effects)
+                f.write("\n")
+            }
+            f.emit_comments_before(ed.span.end)
+            f.indent = f.indent - 1
+            f.write("}\n")
+        },
+        .Fn(fd) => {
+            f.emit_comments_before(fd.span.start)
+            if fd.is_pub { f.write("pub ") }
+            f.write("fn ")
+            f.write(fd.name)
+            if fd.type_params.len() > 0 {
+                f.write("(")
+                for i in 0..fd.type_params.len() {
+                    if i > 0 { f.write(", ") }
+                    f.write(fd.type_params[i])
+                }
+                f.write(")")
+            }
+            f.write("(")
+            for i in 0..fd.params.len() {
+                if i > 0 { f.write(", ") }
+                f.write(fd.params[i].name)
+                if fd.params[i].ty is .Some(te) {
+                    f.write(": ")
+                    f.fmt_type_expr(te)
+                }
+            }
+            f.write(") -> ")
+            f.fmt_type_expr(fd.ret)
+            if !fd.effects.is_empty() {
+                f.write("\n")
+                if !(fd.effects.needs_set is .Empty) {
+                    f.write("  needs ")
+                    f.fmt_effect_set(fd.effects.needs_set)
+                    f.write("\n")
+                }
+                if !(fd.effects.fails_set is .Empty) {
+                    f.write("  fails ")
+                    f.fmt_effect_set(fd.effects.fails_set)
+                    f.write("\n")
+                }
+                f.fmt_block_body(fd.body)
+                f.write("\n")
+            } else {
+                f.write(" ")
+                f.fmt_block_body(fd.body)
+                f.write("\n")
+            }
+        },
+        .Test(td) => {
+            f.emit_comments_before(td.span.start)
+            f.write("test \"")
+            f.write(escape_str_text(td.name))
+            f.write("\" ")
+            f.fmt_block_body(td.body)
+            f.write("\n")
+        },
+    }
+}
+
+pub fn format_module(m: Module) -> str {
+    let f = Formatter.new(m.comments.clone())
+    let prev_was_import = false
+    for i in 0..m.items.len() {
+        let is_import = m.items[i] is .Import(_)
+        if i > 0 && !(prev_was_import && is_import) {
+            f.write("\n")
+        }
+        f.fmt_item(m.items[i])
+        prev_was_import = is_import
+    }
+    f.emit_remaining_comments()
+    f.out
+}
+
+pub fn format_source(file_name: str, src: str) -> Result<str, Vec<Diagnostic>> {
+    let sm = SourceMap.new()
+    let fid = sm.add_file(file_name, src)
+    let parsed = parse_module(sm, fid, src, 1)
+    if parsed.diagnostics.len() > 0 {
+        return .Err(parsed.diagnostics)
+    }
+    .Ok(format_module(parsed.module))
+}

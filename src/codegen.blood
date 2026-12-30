@@ -1,0 +1,1365 @@
+namespace oxide
+
+pub enum ConstValue {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(str),
+    FnRef(u32),
+    BuiltinFnRef(str),
+    BuiltinMockRef(str),
+}
+
+pub struct HandlerDesc {
+    pub effect_name: str,
+    pub op_names: Vec<str>,
+}
+
+@derive(Copy, std.Eq)
+pub enum OpCode {
+    OpConst(u32),
+    OpLoad(u16),
+    OpStore(u16),
+    OpLoadUpvalue(u16),
+    OpPop,
+    OpDup,
+    OpCall(u16),
+    OpTailCall(u16),
+    OpReturn,
+    OpMakeVariant { tag_id: u32, arity: u16 },
+    OpMatchTag { tag_id: u32, arity: u16, fail_jump: u32 },
+    OpEmptyList,
+    OpListCons,
+    OpMatchListEmpty { fail_jump: u32 },
+    OpMatchListCons { fail_jump: u32 },
+    OpMakeClosure { fn_id: u32, capture_count: u16 },
+    OpMakeHandler(u32),
+    OpPushProvider(u32),
+    OpPopProvider(u16),
+    OpPerform { effect_const: u32, op_const: u32, argc: u16 },
+    OpTryBegin { catch_ip: u32 },
+    OpTryEnd,
+    OpFail,
+    OpUnwrapResult,
+    OpAdd,
+    OpSub,
+    OpMul,
+    OpDiv,
+    OpMod,
+    OpNeg,
+    OpNot,
+    OpEq,
+    OpNeq,
+    OpLt,
+    OpLte,
+    OpGt,
+    OpGte,
+    OpJump(u32),
+    OpJumpIfFalse(u32),
+    OpJumpIfTrue(u32),
+    OpFormatStr,
+    OpConcat(u16),
+    OpAssertTrue(u32),
+    OpAssertFail(u32),
+    OpGetProp(u32),
+    OpMakeVNode(u16),
+}
+
+pub struct CompiledFn {
+    pub id: u32,
+    pub name: str,
+    pub arity: u16,
+    pub local_count: u16,
+    pub code: Vec<OpCode>,
+}
+
+pub struct CompiledTest {
+    pub name: str,
+    pub file: str,
+    pub line: u64,
+    pub fn_id: u32,
+}
+
+pub struct BytecodeProgram {
+    pub constants: Vec<ConstValue>,
+    pub tag_names: Vec<str>,
+    pub handler_descs: Vec<HandlerDesc>,
+    pub functions: Vec<CompiledFn>,
+    pub main_fn_id: Option<u32>,
+    pub tests: Vec<CompiledTest>,
+}
+
+priv struct LocalSlot {
+    name: str,
+    slot: u16,
+}
+
+priv struct FnBuilder {
+    name: str,
+    arity: u16,
+    max_locals: u16,
+    locals: Vec<LocalSlot>,
+    upvalues: Vec<str>,
+    code: Vec<OpCode>,
+    provider_depth: u32,
+    try_depth: u32,
+}
+
+priv fn FnBuilder.new(name: str, arity: u16, move upvalues: Vec<str>) -> FnBuilder {
+    FnBuilder {
+        name: name.clone(),
+        arity,
+        max_locals: arity,
+        locals: [],
+        upvalues,
+        code: [],
+        provider_depth: 0,
+        try_depth: 0,
+    }
+}
+
+priv fn FnBuilder.alloc_slot(mut fb: FnBuilder, name: str) -> u16 {
+    let slot = fb.max_locals
+    fb.max_locals = fb.max_locals + 1
+    if !name.is_empty() {
+        fb.locals.push(LocalSlot { name: name.clone(), slot })
+    }
+    slot
+}
+
+priv fn FnBuilder.lookup_local(fb: FnBuilder, name: str) -> Option<u16> {
+    let i = fb.locals.len()
+    while i > 0 {
+        i = i - 1
+        if fb.locals[i].name == name {
+            return .Some(fb.locals[i].slot)
+        }
+    }
+    .None
+}
+
+priv fn FnBuilder.lookup_upvalue(fb: FnBuilder, name: str) -> Option<u16> {
+    for i in 0..fb.upvalues.len() {
+        if fb.upvalues[i] == name {
+            return .Some(i.to_u16())
+        }
+    }
+    .None
+}
+
+priv fn FnBuilder.emit(mut fb: FnBuilder, op: OpCode) {
+    fb.code.push(op)
+}
+
+priv fn FnBuilder.emit_jump(mut fb: FnBuilder, op: OpCode) -> u32 {
+    let idx = fb.code.len().to_u32()
+    fb.code.push(op)
+    idx
+}
+
+priv fn FnBuilder.cur_ip(fb: FnBuilder) -> u32 {
+    fb.code.len().to_u32()
+}
+
+priv fn FnBuilder.patch_jump(mut fb: FnBuilder, at: u32, target: u32) {
+    let idx = at.to_u64()
+    fb.code[idx] = match fb.code[idx] {
+        .OpJump(_) => .OpJump(target),
+        .OpJumpIfFalse(_) => .OpJumpIfFalse(target),
+        .OpJumpIfTrue(_) => .OpJumpIfTrue(target),
+        .OpMatchTag { tag_id, arity, .. } => .OpMatchTag { tag_id, arity, fail_jump: target },
+        .OpMatchListEmpty { .. } => .OpMatchListEmpty { fail_jump: target },
+        .OpMatchListCons { .. } => .OpMatchListCons { fail_jump: target },
+        .OpTryBegin { .. } => .OpTryBegin { catch_ip: target },
+        other => other,
+    }
+}
+
+priv struct Codegen {
+    sm: SourceMap,
+    call_resolutions: Map<u32, ResolvedCall>,
+    ident_resolutions: Map<u32, ResolvedIdent>,
+    jsx_resolutions: Map<u32, ResolvedJsx>,
+    field_resolutions: Map<u32, ResolvedField>,
+    pipe_prepend_first_arg: Map<u32, bool>,
+    propagate_is_result: Map<u32, bool>,
+    constants: Vec<ConstValue>,
+    str_const_cache: Map<str, u32>,
+    tag_names: Vec<str>,
+    tag_ids: Map<str, u32>,
+    handler_descs: Vec<HandlerDesc>,
+    functions: Vec<CompiledFn>,
+    fn_ids: Map<str, u32>,
+    refinement_fn_ids: Map<str, u32>,
+}
+
+priv fn Codegen.add_const(mut cg: Codegen, move cv: ConstValue) -> u32 {
+    let idx = cg.constants.len().to_u32()
+    cg.constants.push(move cv)
+    idx
+}
+
+priv fn Codegen.intern_str(mut cg: Codegen, s: str) -> u32 {
+    if cg.str_const_cache.get_cloned(s) is .Some(id) {
+        return id
+    }
+    let id = cg.add_const(.Str(s.clone()))
+    cg.str_const_cache.insert(s.clone(), id)
+    id
+}
+
+priv fn Codegen.intern_tag(mut cg: Codegen, name: str) -> u32 {
+    if cg.tag_ids.get_cloned(name) is .Some(id) {
+        return id
+    }
+    let id = cg.tag_names.len().to_u32()
+    cg.tag_names.push(name.clone())
+    cg.tag_ids.insert(name.clone(), id)
+    id
+}
+
+priv fn fn_key(mod_idx: u32, fn_name: str) -> str {
+    "m${mod_idx}::${fn_name}"
+}
+
+priv fn collect_pat_bound(pat: Pattern, mut bound: Vec<str>) {
+    match pat.kind {
+        .Var(n) => push_unique_str(mut bound, n),
+        .Variant { args, .. } => {
+            for i in 0..args.len() {
+                collect_pat_bound(args[i], mut bound)
+            }
+        },
+        .List { elems, rest, .. } => {
+            for i in 0..elems.len() {
+                collect_pat_bound(elems[i], mut bound)
+            }
+            if rest is .Some(r) {
+                if r != "_" {
+                    push_unique_str(mut bound, r)
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn str_in_vec(v: [str], needle: str) -> bool {
+    for i in 0..v.len() {
+        if v[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn collect_free_vars_block(blk: Block, mut bound: Vec<str>, mut free: Vec<str>) {
+    let saved = bound.len()
+    for i in 0..blk.stmts.len() {
+        match blk.stmts[i] {
+            .Let { pat, value, .. } => {
+                collect_free_vars_expr(value, mut bound, mut free)
+                collect_pat_bound(pat, mut bound)
+            },
+            .Assert { cond, .. } => {
+                collect_free_vars_expr(cond, mut bound, mut free)
+            },
+            .Expr(e) => {
+                collect_free_vars_expr(e, mut bound, mut free)
+            },
+        }
+    }
+    if blk.tail is .Some(tb) {
+        collect_free_vars_expr(tb.view(), mut bound, mut free)
+    }
+    bound.truncate(saved)
+}
+
+priv fn collect_free_vars_expr(expr: Expr, mut bound: Vec<str>, mut free: Vec<str>) {
+    match expr.kind {
+        .Ident(name) => {
+            if !str_in_vec(bound, name) {
+                push_unique_str(mut free, name)
+            }
+        },
+        .Str { parts, .. } => {
+            for i in 0..parts.len() {
+                if parts[i] is .Interp(sub) {
+                    collect_free_vars_expr(sub, mut bound, mut free)
+                }
+            }
+        },
+        .Variant { args, .. } => {
+            for i in 0..args.len() {
+                collect_free_vars_expr(args[i], mut bound, mut free)
+            }
+        },
+        .List { elems, spread } => {
+            for i in 0..elems.len() {
+                collect_free_vars_expr(elems[i], mut bound, mut free)
+            }
+            if spread is .Some(sb) {
+                collect_free_vars_expr(sb.view(), mut bound, mut free)
+            }
+        },
+        .FnLit { params, body, .. } => {
+            let saved = bound.len()
+            for i in 0..params.len() {
+                push_unique_str(mut bound, params[i].name)
+            }
+            collect_free_vars_block(body, mut bound, mut free)
+            bound.truncate(saved)
+        },
+        .HandlerLit { ops } => {
+            for i in 0..ops.len() {
+                collect_free_vars_expr(ops[i].value, mut bound, mut free)
+            }
+        },
+        .Unary { expr: inner, .. } => {
+            collect_free_vars_expr(inner.view(), mut bound, mut free)
+        },
+        .Binary { left, right, .. } => {
+            collect_free_vars_expr(left.view(), mut bound, mut free)
+            collect_free_vars_expr(right.view(), mut bound, mut free)
+        },
+        .Call { callee, args } => {
+            collect_free_vars_expr(callee.view(), mut bound, mut free)
+            for i in 0..args.len() {
+                collect_free_vars_expr(args[i], mut bound, mut free)
+            }
+        },
+        .Field { target, .. } => {
+            collect_free_vars_expr(target.view(), mut bound, mut free)
+        },
+        .Propagate(inner) => {
+            collect_free_vars_expr(inner.view(), mut bound, mut free)
+        },
+        .Case { scrutinee, arms } => {
+            collect_free_vars_expr(scrutinee.view(), mut bound, mut free)
+            for i in 0..arms.len() {
+                let saved = bound.len()
+                collect_pat_bound(arms[i].pat, mut bound)
+                if arms[i].guard is .Some(g) {
+                    collect_free_vars_expr(g, mut bound, mut free)
+                }
+                collect_free_vars_expr(arms[i].body, mut bound, mut free)
+                bound.truncate(saved)
+            }
+        },
+        .Provide { providers, body } => {
+            for i in 0..providers.len() {
+                collect_free_vars_expr(providers[i].value, mut bound, mut free)
+            }
+            collect_free_vars_block(body, mut bound, mut free)
+        },
+        .JsxElement { module, tag, attrs, children, .. } => {
+            if module is .None {
+                if !str_in_vec(bound, tag) {
+                    push_unique_str(mut free, tag)
+                }
+            }
+            for i in 0..attrs.len() {
+                if attrs[i].value is .Some(av) {
+                    collect_free_vars_expr(av, mut bound, mut free)
+                }
+            }
+            for i in 0..children.len() {
+                match children[i] {
+                    .Element(el) => collect_free_vars_expr(el, mut bound, mut free),
+                    .Text { .. } => {},
+                    .Expr { expr: ce, .. } => collect_free_vars_expr(ce, mut bound, mut free),
+                    .Spread { expr: se, .. } => collect_free_vars_expr(se, mut bound, mut free),
+                }
+            }
+        },
+        .JsxFragment { children } => {
+            for i in 0..children.len() {
+                match children[i] {
+                    .Element(el) => collect_free_vars_expr(el, mut bound, mut free),
+                    .Text { .. } => {},
+                    .Expr { expr: ce, .. } => collect_free_vars_expr(ce, mut bound, mut free),
+                    .Spread { expr: se, .. } => collect_free_vars_expr(se, mut bound, mut free),
+                }
+            }
+        },
+        .Block(blk) => {
+            collect_free_vars_block(blk, mut bound, mut free)
+        },
+        .Paren(inner) => {
+            collect_free_vars_expr(inner.view(), mut bound, mut free)
+        },
+        _ => {},
+    }
+}
+
+priv fn Codegen.emit_match_pattern(
+    mut cg: Codegen,
+    mut fb: FnBuilder,
+    pat: Pattern,
+    val_slot: u16,
+    mut fail_jumps: Vec<u32>,
+) {
+    match pat.kind {
+        .Wildcard => {},
+        .Var(name) => {
+            let slot = fb.alloc_slot(name)
+            fb.emit(.OpLoad(val_slot))
+            fb.emit(.OpStore(slot))
+        },
+        .Int { value, .. } => {
+            let c = cg.add_const(.Int(value))
+            fb.emit(.OpLoad(val_slot))
+            fb.emit(.OpConst(c))
+            fb.emit(.OpEq)
+            let j = fb.emit_jump(.OpJumpIfFalse(0))
+            fail_jumps.push(j)
+        },
+        .Str(s) => {
+            let c = cg.intern_str(s)
+            fb.emit(.OpLoad(val_slot))
+            fb.emit(.OpConst(c))
+            fb.emit(.OpEq)
+            let j = fb.emit_jump(.OpJumpIfFalse(0))
+            fail_jumps.push(j)
+        },
+        .Bool(b) => {
+            let c = cg.add_const(.Bool(b))
+            fb.emit(.OpLoad(val_slot))
+            fb.emit(.OpConst(c))
+            fb.emit(.OpEq)
+            let j = fb.emit_jump(.OpJumpIfFalse(0))
+            fail_jumps.push(j)
+        },
+        .Nil => {
+            let c = cg.add_const(.Nil)
+            fb.emit(.OpLoad(val_slot))
+            fb.emit(.OpConst(c))
+            fb.emit(.OpEq)
+            let j = fb.emit_jump(.OpJumpIfFalse(0))
+            fail_jumps.push(j)
+        },
+        .Variant { name, args } => {
+            let tid = cg.intern_tag(name)
+            let arity = args.len().to_u16()
+            fb.emit(.OpLoad(val_slot))
+            let j = fb.emit_jump(.OpMatchTag { tag_id: tid, arity, fail_jump: 0 })
+            fail_jumps.push(j)
+            let field_slots: Vec<u16> = []
+            for _ in 0..args.len() {
+                field_slots.push(fb.alloc_slot(""))
+            }
+            // Stack has field[0] .. field[arity-1] with field[arity-1] on top
+            let k = args.len()
+            while k > 0 {
+                k = k - 1
+                fb.emit(.OpStore(field_slots[k]))
+            }
+            for i in 0..args.len() {
+                cg.emit_match_pattern(mut fb, args[i], field_slots[i], mut fail_jumps)
+            }
+        },
+        .List { elems, rest, .. } => {
+            let cur_slot = val_slot
+            for i in 0..elems.len() {
+                fb.emit(.OpLoad(cur_slot))
+                let j = fb.emit_jump(.OpMatchListCons { fail_jump: 0 })
+                fail_jumps.push(j)
+                // VM pushes tail, then head (head is on top)
+                let head_slot = fb.alloc_slot("")
+                let tail_slot = fb.alloc_slot("")
+                fb.emit(.OpStore(head_slot))
+                fb.emit(.OpStore(tail_slot))
+                cg.emit_match_pattern(mut fb, elems[i], head_slot, mut fail_jumps)
+                cur_slot = tail_slot
+            }
+            if rest is .Some(rname) {
+                if rname != "_" {
+                    let rslot = fb.alloc_slot(rname)
+                    fb.emit(.OpLoad(cur_slot))
+                    fb.emit(.OpStore(rslot))
+                }
+            } else {
+                fb.emit(.OpLoad(cur_slot))
+                let j = fb.emit_jump(.OpMatchListEmpty { fail_jump: 0 })
+                fail_jumps.push(j)
+            }
+        },
+    }
+}
+
+priv fn Codegen.emit_block(mut cg: Codegen, mut fb: FnBuilder, blk: Block, tail_pos: bool) {
+    let saved_locals = fb.locals.len()
+    for i in 0..blk.stmts.len() {
+        match blk.stmts[i] {
+            .Let { is_assert, pat, value, span } => {
+                cg.emit_expr(mut fb, value, false)
+                let val_slot = fb.alloc_slot("")
+                fb.emit(.OpStore(val_slot))
+                let fail_jumps: Vec<u32> = []
+                cg.emit_match_pattern(mut fb, pat, val_slot, mut fail_jumps)
+                if fail_jumps.len() > 0 {
+                    let ok_jump = fb.emit_jump(.OpJump(0))
+                    let fail_ip = fb.cur_ip()
+                    for j in 0..fail_jumps.len() {
+                        fb.patch_jump(fail_jumps[j], fail_ip)
+                    }
+                    let fname = cg.sm.file_name(span.file_id)
+                    let msg = if is_assert {
+                        "${fname}:${span.line}:${span.col}: let assert pattern failed to match"
+                    } else {
+                        "${fname}:${span.line}:${span.col}: pattern match failed"
+                    }
+                    let mc = cg.intern_str(msg)
+                    fb.emit(.OpAssertFail(mc))
+                    let after_ip = fb.cur_ip()
+                    fb.patch_jump(ok_jump, after_ip)
+                }
+            },
+            .Assert { cond, span } => {
+                cg.emit_expr(mut fb, cond, false)
+                let fname = cg.sm.file_name(span.file_id)
+                let msg = "${fname}:${span.line}:${span.col}: assertion failed"
+                let mc = cg.intern_str(msg)
+                fb.emit(.OpAssertTrue(mc))
+            },
+            .Expr(e) => {
+                cg.emit_expr(mut fb, e, false)
+                fb.emit(.OpPop)
+            },
+        }
+    }
+
+    if blk.tail is .Some(tb) {
+        cg.emit_expr(mut fb, tb.view(), tail_pos)
+    } else {
+        let nc = cg.add_const(.Nil)
+        fb.emit(.OpConst(nc))
+    }
+
+    fb.locals.truncate(saved_locals)
+}
+
+priv fn can_tail_call(fb: FnBuilder, tail_pos: bool) -> bool {
+    tail_pos && fb.provider_depth == 0 && fb.try_depth == 0
+}
+
+priv fn Codegen.emit_call_with_args(
+    mut cg: Codegen,
+    mut fb: FnBuilder,
+    call_expr_id: u32,
+    callee: Expr,
+    args: [Expr],
+    tail_pos: bool,
+) {
+    let argc = args.len().to_u16()
+    let is_tail = can_tail_call(fb, tail_pos)
+
+    if cg.call_resolutions.get_cloned(call_expr_id) is .Some(rc) {
+        match rc {
+            .UserFn { mod_idx, fn_name } => {
+                let key = fn_key(mod_idx, fn_name)
+                let fid = cg.fn_ids.get_cloned(key) ?? 0u32
+                let fc = cg.add_const(.FnRef(fid))
+                fb.emit(.OpConst(fc))
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                if is_tail {
+                    fb.emit(.OpTailCall(argc))
+                } else {
+                    fb.emit(.OpCall(argc))
+                }
+                return
+            },
+            .EffectOp { effect_name, op_name } => {
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                let ec = cg.intern_str(effect_name)
+                let oc = cg.intern_str(op_name)
+                fb.emit(.OpPerform { effect_const: ec, op_const: oc, argc })
+                return
+            },
+            .RefinementCheck { type_key } => {
+                let fid = cg.refinement_fn_ids.get_cloned(type_key) ?? 0u32
+                let fc = cg.add_const(.FnRef(fid))
+                fb.emit(.OpConst(fc))
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                if is_tail {
+                    fb.emit(.OpTailCall(argc))
+                } else {
+                    fb.emit(.OpCall(argc))
+                }
+                return
+            },
+            .BuiltinFn { name } => {
+                let bc = cg.add_const(.BuiltinFnRef(name))
+                fb.emit(.OpConst(bc))
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                if is_tail {
+                    fb.emit(.OpTailCall(argc))
+                } else {
+                    fb.emit(.OpCall(argc))
+                }
+                return
+            },
+            .NpmFn { alias, js_name, .. } => {
+                let bc = cg.add_const(.BuiltinFnRef("__npm_call:${alias}.${js_name}"))
+                fb.emit(.OpConst(bc))
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                fb.emit(.OpCall(argc))
+                return
+            },
+            .NpmNew { alias, class_js } => {
+                let bc = cg.add_const(.BuiltinFnRef("__npm_new:${alias}.${class_js}"))
+                fb.emit(.OpConst(bc))
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                fb.emit(.OpCall(argc))
+                return
+            },
+            .DtsStaticCall { global_js, js_method, is_new, .. } => {
+                let bname = if is_new {
+                    "__dts_new:${global_js}"
+                } else if global_js.is_empty() {
+                    "__dts_global:${js_method}"
+                } else {
+                    "__dts_static:${global_js}.${js_method}"
+                }
+                let bc = cg.add_const(.BuiltinFnRef(bname))
+                fb.emit(.OpConst(bc))
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                fb.emit(.OpCall(argc))
+                return
+            },
+            .DtsMethodCall { js_method, .. } => {
+                let bc = cg.add_const(.BuiltinFnRef("__dts_method:${js_method}"))
+                fb.emit(.OpConst(bc))
+                match callee.kind {
+                    .Field { target, .. } => cg.emit_expr(mut fb, target.view(), false),
+                    _ => cg.emit_expr(mut fb, callee, false),
+                }
+                for i in 0..args.len() {
+                    cg.emit_expr(mut fb, args[i], false)
+                }
+                fb.emit(.OpCall(argc + 1))
+                return
+            },
+            .ValueCall => {},
+        }
+    }
+
+    // Fallback / ValueCall: evaluate callee then args
+    cg.emit_expr(mut fb, callee, false)
+    for i in 0..args.len() {
+        cg.emit_expr(mut fb, args[i], false)
+    }
+    if is_tail {
+        fb.emit(.OpTailCall(argc))
+    } else {
+        fb.emit(.OpCall(argc))
+    }
+}
+
+priv fn Codegen.emit_expr(mut cg: Codegen, mut fb: FnBuilder, expr: Expr, tail_pos: bool) {
+    match expr.kind {
+        .Int { value, .. } => {
+            let c = cg.add_const(.Int(value))
+            fb.emit(.OpConst(c))
+        },
+        .Float { value, .. } => {
+            let c = cg.add_const(.Float(value))
+            fb.emit(.OpConst(c))
+        },
+        .Bool(b) => {
+            let c = cg.add_const(.Bool(b))
+            fb.emit(.OpConst(c))
+        },
+        .Nil => {
+            let c = cg.add_const(.Nil)
+            fb.emit(.OpConst(c))
+        },
+        .Str { parts, .. } => {
+            if parts.len() == 0 {
+                let c = cg.intern_str("")
+                fb.emit(.OpConst(c))
+            } else if parts.len() == 1 {
+                match parts[0] {
+                    .Lit(s) => {
+                        let c = cg.intern_str(s)
+                        fb.emit(.OpConst(c))
+                    },
+                    .Interp(sub) => {
+                        cg.emit_expr(mut fb, sub, false)
+                        fb.emit(.OpFormatStr)
+                    },
+                }
+            } else {
+                for i in 0..parts.len() {
+                    match parts[i] {
+                        .Lit(s) => {
+                            let c = cg.intern_str(s)
+                            fb.emit(.OpConst(c))
+                        },
+                        .Interp(sub) => {
+                            cg.emit_expr(mut fb, sub, false)
+                            fb.emit(.OpFormatStr)
+                        },
+                    }
+                }
+                fb.emit(.OpConcat(parts.len().to_u16()))
+            }
+        },
+        .Ident(name) => {
+            if fb.lookup_local(name) is .Some(slot) {
+                fb.emit(.OpLoad(slot))
+                return
+            }
+            if fb.lookup_upvalue(name) is .Some(uidx) {
+                fb.emit(.OpLoadUpvalue(uidx))
+                return
+            }
+            if cg.ident_resolutions.get_cloned(expr.id) is .Some(ri) {
+                match ri {
+                    .TopFn { mod_idx, fn_name } => {
+                        let fid = cg.fn_ids.get_cloned(fn_key(mod_idx, fn_name)) ?? 0u32
+                        let fc = cg.add_const(.FnRef(fid))
+                        fb.emit(.OpConst(fc))
+                        return
+                    },
+                    .BuiltinFnVal { name: bname } => {
+                        let bc = cg.add_const(.BuiltinFnRef(bname))
+                        fb.emit(.OpConst(bc))
+                        return
+                    },
+                    .BuiltinMock { name: mname } => {
+                        let mc = cg.add_const(.BuiltinMockRef(mname))
+                        fb.emit(.OpConst(mc))
+                        return
+                    },
+                    .DtsGlobalVar { js_name } => {
+                        let bc = cg.add_const(.BuiltinFnRef("__dts_var:${js_name}"))
+                        fb.emit(.OpConst(bc))
+                        fb.emit(.OpCall(0))
+                        return
+                    },
+                    .Local => {},
+                }
+            }
+            let nc = cg.add_const(.Nil)
+            fb.emit(.OpConst(nc))
+        },
+        .TypeIdent(tname) => {
+            let mc = cg.add_const(.BuiltinMockRef(tname.clone()))
+            fb.emit(.OpConst(mc))
+        },
+        .Field { target, .. } => {
+            if cg.field_resolutions.get_cloned(expr.id) is .Some(rf) {
+                match rf {
+                    .WebProp { prop, .. } => {
+                        cg.emit_expr(mut fb, target.view(), false)
+                        let pc = cg.intern_str(prop)
+                        fb.emit(.OpGetProp(pc))
+                        return
+                    },
+                    .DtsProp { js_prop, .. } => {
+                        cg.emit_expr(mut fb, target.view(), false)
+                        let pc = cg.intern_str(js_prop)
+                        fb.emit(.OpGetProp(pc))
+                        return
+                    },
+                    .NpmProp { alias, js_prop, .. } => {
+                        let bc = cg.add_const(.BuiltinFnRef("__npm_prop:${alias}.${js_prop}"))
+                        fb.emit(.OpConst(bc))
+                        fb.emit(.OpCall(0))
+                        return
+                    },
+                }
+            }
+            if cg.ident_resolutions.get_cloned(expr.id) is .Some(ri) {
+                match ri {
+                    .TopFn { mod_idx, fn_name } => {
+                        let fid = cg.fn_ids.get_cloned(fn_key(mod_idx, fn_name)) ?? 0u32
+                        let fc = cg.add_const(.FnRef(fid))
+                        fb.emit(.OpConst(fc))
+                        return
+                    },
+                    .BuiltinFnVal { name: bname } => {
+                        if bname.starts_with("__check__:") {
+                            let tk: view str = bname[10..bname.len()]
+                            let fid = cg.refinement_fn_ids.get_cloned(tk.to_owned()) ?? 0u32
+                            let fc = cg.add_const(.FnRef(fid))
+                            fb.emit(.OpConst(fc))
+                        } else {
+                            let bc = cg.add_const(.BuiltinFnRef(bname))
+                            fb.emit(.OpConst(bc))
+                        }
+                        return
+                    },
+                    _ => {},
+                }
+            }
+            let nc = cg.add_const(.Nil)
+            fb.emit(.OpConst(nc))
+        },
+        .Variant { name, args } => {
+            let tid = cg.intern_tag(name)
+            for i in 0..args.len() {
+                cg.emit_expr(mut fb, args[i], false)
+            }
+            fb.emit(.OpMakeVariant { tag_id: tid, arity: args.len().to_u16() })
+        },
+        .List { elems, spread } => {
+            for i in 0..elems.len() {
+                cg.emit_expr(mut fb, elems[i], false)
+            }
+            if spread is .Some(sb) {
+                cg.emit_expr(mut fb, sb.view(), false)
+            } else {
+                fb.emit(.OpEmptyList)
+            }
+            // Stack has [e0, e1, ..., eN-1, tail] -> each OpListCons pops tail, pops head, pushes cons(head, tail)
+            for _ in 0..elems.len() {
+                fb.emit(.OpListCons)
+            }
+        },
+        .FnLit { params, body, .. } => {
+            let bound: Vec<str> = []
+            for i in 0..params.len() {
+                push_unique_str(mut bound, params[i].name)
+            }
+            let free_all: Vec<str> = []
+            collect_free_vars_block(body, mut bound, mut free_all)
+
+            // Keep only variables that exist in the enclosing function's locals or upvalues
+            let captures: Vec<str> = []
+            for i in 0..free_all.len() {
+                let vname = free_all[i]
+                if (fb.lookup_local(vname) is .Some(_)) || (fb.lookup_upvalue(vname) is .Some(_)) {
+                    captures.push(vname.clone())
+                }
+            }
+
+            // Compile closure body as a new CompiledFn
+            let closure_fn_id = cg.functions.len().to_u32()
+            let placeholder = CompiledFn {
+                id: closure_fn_id,
+                name: "<closure#${closure_fn_id}>",
+                arity: params.len().to_u16(),
+                local_count: params.len().to_u16(),
+                code: [],
+            }
+            cg.functions.push(move placeholder)
+
+            let cfb = FnBuilder.new("<closure#${closure_fn_id}>", params.len().to_u16(), captures.clone())
+            for i in 0..params.len() {
+                cfb.locals.push(LocalSlot { name: params[i].name.clone(), slot: i.to_u16() })
+            }
+            cg.emit_block(mut cfb, body, true)
+            cfb.emit(.OpReturn)
+            cg.functions[closure_fn_id.to_u64()] = CompiledFn {
+                id: closure_fn_id,
+                name: cfb.name,
+                arity: cfb.arity,
+                local_count: cfb.max_locals,
+                code: move cfb.code,
+            }
+
+            // Push captured values onto the enclosing stack and build closure
+            for i in 0..captures.len() {
+                let cname = captures[i]
+                if fb.lookup_local(cname) is .Some(slot) {
+                    fb.emit(.OpLoad(slot))
+                } else if fb.lookup_upvalue(cname) is .Some(uidx) {
+                    fb.emit(.OpLoadUpvalue(uidx))
+                }
+            }
+            fb.emit(.OpMakeClosure { fn_id: closure_fn_id, capture_count: captures.len().to_u16() })
+        },
+        .HandlerLit { ops } => {
+            let op_names: Vec<str> = []
+            for i in 0..ops.len() {
+                op_names.push(ops[i].name.clone())
+                cg.emit_expr(mut fb, ops[i].value, false)
+            }
+            let desc_id = cg.handler_descs.len().to_u32()
+            cg.handler_descs.push(HandlerDesc { effect_name: "", op_names })
+            fb.emit(.OpMakeHandler(desc_id))
+        },
+        .Unary { op, expr: inner_box } => {
+            let inner = inner_box.view()
+            match op {
+                .Not => {
+                    cg.emit_expr(mut fb, inner, false)
+                    fb.emit(.OpNot)
+                },
+                .Neg => {
+                    cg.emit_expr(mut fb, inner, false)
+                    fb.emit(.OpNeg)
+                },
+                .Fail => {
+                    cg.emit_expr(mut fb, inner, false)
+                    fb.emit(.OpFail)
+                },
+                .Try => {
+                    let try_j = fb.emit_jump(.OpTryBegin { catch_ip: 0 })
+                    fb.try_depth = fb.try_depth + 1
+                    cg.emit_expr(mut fb, inner, false)
+                    fb.try_depth = fb.try_depth - 1
+                    fb.emit(.OpTryEnd)
+                    let end_j = fb.emit_jump(.OpJump(0))
+                    let catch_ip = fb.cur_ip()
+                    fb.patch_jump(try_j, catch_ip)
+                    // VM already pushed .Err(err_val) onto stack when jumping to catch_ip
+                    let after_ip = fb.cur_ip()
+                    fb.patch_jump(end_j, after_ip)
+                },
+            }
+        },
+        .Propagate(inner_box) => {
+            let is_res = cg.propagate_is_result.get_cloned(expr.id) ?? false
+            if is_res {
+                cg.emit_expr(mut fb, inner_box.view(), false)
+                fb.emit(.OpUnwrapResult)
+            } else {
+                // Fallible call directly propagates via VM's OP_FAIL unwinding; tail position preserved!
+                cg.emit_expr(mut fb, inner_box.view(), tail_pos)
+            }
+        },
+        .Binary { op, left: left_box, right: right_box } => {
+            let left = left_box.view()
+            let right = right_box.view()
+
+            if op == .Pipe {
+                let prepend = cg.pipe_prepend_first_arg.get_cloned(expr.id) ?? false
+                if prepend {
+                    if right.kind is .Call { callee, args } {
+                        let full_args: Vec<Expr> = [left_box.get()]
+                        for i in 0..args.len() {
+                            full_args.push(args[i].clone())
+                        }
+                        cg.emit_call_with_args(mut fb, right.id, callee.view(), full_args, tail_pos)
+                        return
+                    }
+                }
+                let single_args: Vec<Expr> = [left_box.get()]
+                cg.emit_call_with_args(mut fb, expr.id, right, single_args, tail_pos)
+                return
+            }
+
+            if op == .And {
+                cg.emit_expr(mut fb, left, false)
+                fb.emit(.OpDup)
+                let short_j = fb.emit_jump(.OpJumpIfFalse(0))
+                fb.emit(.OpPop)
+                cg.emit_expr(mut fb, right, false)
+                fb.patch_jump(short_j, fb.cur_ip())
+                return
+            }
+
+            if op == .Or {
+                cg.emit_expr(mut fb, left, false)
+                fb.emit(.OpDup)
+                let short_j = fb.emit_jump(.OpJumpIfTrue(0))
+                fb.emit(.OpPop)
+                cg.emit_expr(mut fb, right, false)
+                fb.patch_jump(short_j, fb.cur_ip())
+                return
+            }
+
+            cg.emit_expr(mut fb, left, false)
+            cg.emit_expr(mut fb, right, false)
+            let opcode: OpCode = match op {
+                .Add => .OpAdd,
+                .Sub => .OpSub,
+                .Mul => .OpMul,
+                .Div => .OpDiv,
+                .Mod => .OpMod,
+                .Eq => .OpEq,
+                .Neq => .OpNeq,
+                .Lt => .OpLt,
+                .Lte => .OpLte,
+                .Gt => .OpGt,
+                .Gte => .OpGte,
+                _ => .OpEq,
+            }
+            fb.emit(opcode)
+        },
+        .Call { callee, args } => {
+            cg.emit_call_with_args(mut fb, expr.id, callee.view(), args, tail_pos)
+        },
+        .Case { scrutinee, arms } => {
+            cg.emit_expr(mut fb, scrutinee.view(), false)
+            let scrut_slot = fb.alloc_slot("")
+            fb.emit(.OpStore(scrut_slot))
+
+            let end_jumps: Vec<u32> = []
+            for i in 0..arms.len() {
+                let arm = arms[i]
+                let saved_locals = fb.locals.len()
+                let fail_jumps: Vec<u32> = []
+                cg.emit_match_pattern(mut fb, arm.pat, scrut_slot, mut fail_jumps)
+                if arm.guard is .Some(g) {
+                    cg.emit_expr(mut fb, g, false)
+                    let gj = fb.emit_jump(.OpJumpIfFalse(0))
+                    fail_jumps.push(gj)
+                }
+                cg.emit_expr(mut fb, arm.body, tail_pos)
+                let ej = fb.emit_jump(.OpJump(0))
+                end_jumps.push(ej)
+
+                let next_arm_ip = fb.cur_ip()
+                for j in 0..fail_jumps.len() {
+                    fb.patch_jump(fail_jumps[j], next_arm_ip)
+                }
+                fb.locals.truncate(saved_locals)
+            }
+
+            // Should be unreachable due to exhaustiveness checking
+            let fname = cg.sm.file_name(expr.span.file_id)
+            let mc = cg.intern_str("${fname}:${expr.span.line}:${expr.span.col}: non-exhaustive case reached")
+            fb.emit(.OpAssertFail(mc))
+
+            let after_case = fb.cur_ip()
+            for i in 0..end_jumps.len() {
+                fb.patch_jump(end_jumps[i], after_case)
+            }
+        },
+        .Provide { providers, body } => {
+            for i in 0..providers.len() {
+                cg.emit_expr(mut fb, providers[i].value, false)
+                let ec = cg.intern_str(providers[i].effect_name)
+                fb.emit(.OpPushProvider(ec))
+            }
+            fb.provider_depth = fb.provider_depth + providers.len().to_u32()
+            cg.emit_block(mut fb, body, false)
+            fb.provider_depth = fb.provider_depth - providers.len().to_u32()
+            fb.emit(.OpPopProvider(providers.len().to_u16()))
+        },
+        .JsxFragment { children } => {
+            let tc = cg.intern_str("#fragment")
+            fb.emit(.OpConst(tc))
+            cg.emit_jsx_children_list(mut fb, children)
+            fb.emit(.OpMakeVNode(0))
+        },
+        .JsxElement { tag, attrs, children, .. } => {
+            if cg.jsx_resolutions.get_cloned(expr.id) is .Some(rj) {
+                match rj {
+                    .ComponentCall { target, arg_sources } => {
+                        let is_tail = can_tail_call(fb, tail_pos)
+                        let argc = arg_sources.len().to_u16()
+                        match target {
+                            .UserFn { mod_idx, fn_name } => {
+                                let fid = cg.fn_ids.get_cloned(fn_key(mod_idx, fn_name)) ?? 0u32
+                                let fc = cg.add_const(.FnRef(fid))
+                                fb.emit(.OpConst(fc))
+                            },
+                            .BuiltinFn { name } => {
+                                let bc = cg.add_const(.BuiltinFnRef(name))
+                                fb.emit(.OpConst(bc))
+                            },
+                            _ => {
+                                if fb.lookup_local(tag) is .Some(slot) {
+                                    fb.emit(.OpLoad(slot))
+                                } else if fb.lookup_upvalue(tag) is .Some(uidx) {
+                                    fb.emit(.OpLoadUpvalue(uidx))
+                                } else {
+                                    let nc = cg.add_const(.Nil)
+                                    fb.emit(.OpConst(nc))
+                                }
+                            },
+                        }
+                        let none_tid = cg.intern_tag("None")
+                        for i in 0..arg_sources.len() {
+                            match arg_sources[i] {
+                                .Attr(ai) => {
+                                    let idx = ai.to_u64()
+                                    if attrs[idx].value is .Some(aval) {
+                                        cg.emit_expr(mut fb, aval, false)
+                                    } else {
+                                        let bc = cg.add_const(.Bool(true))
+                                        fb.emit(.OpConst(bc))
+                                    }
+                                },
+                                .Children => {
+                                    cg.emit_jsx_children_list(mut fb, children)
+                                },
+                                .DefaultNone => {
+                                    fb.emit(.OpMakeVariant { tag_id: none_tid, arity: 0 })
+                                },
+                                .DefaultEmptyList => {
+                                    fb.emit(.OpEmptyList)
+                                },
+                            }
+                        }
+                        if is_tail {
+                            fb.emit(.OpTailCall(argc))
+                        } else {
+                            fb.emit(.OpCall(argc))
+                        }
+                        return
+                    },
+                    .IntrinsicHtml { tag: html_tag } => {
+                        let tc = cg.intern_str(html_tag)
+                        fb.emit(.OpConst(tc))
+                        for i in 0..attrs.len() {
+                            let nc = cg.intern_str(attrs[i].name)
+                            fb.emit(.OpConst(nc))
+                            if attrs[i].value is .Some(aval) {
+                                cg.emit_expr(mut fb, aval, false)
+                            } else {
+                                let bc = cg.add_const(.Bool(true))
+                                fb.emit(.OpConst(bc))
+                            }
+                        }
+                        cg.emit_jsx_children_list(mut fb, children)
+                        fb.emit(.OpMakeVNode(attrs.len().to_u16()))
+                        return
+                    },
+                }
+            }
+            let tc = cg.intern_str(tag)
+            fb.emit(.OpConst(tc))
+            cg.emit_jsx_children_list(mut fb, children)
+            fb.emit(.OpMakeVNode(0))
+        },
+        .Block(blk) => {
+            cg.emit_block(mut fb, blk, tail_pos)
+        },
+        .Paren(inner) => {
+            cg.emit_expr(mut fb, inner.view(), tail_pos)
+        },
+    }
+}
+
+priv fn Codegen.emit_jsx_children_list(mut cg: Codegen, mut fb: FnBuilder, children: [JsxChild]) {
+    let has_spread = false
+    for i in 0..children.len() {
+        if children[i] is .Spread { .. } {
+            has_spread = true
+        }
+    }
+    if !has_spread {
+        for i in 0..children.len() {
+            match children[i] {
+                .Element(el) => cg.emit_expr(mut fb, el, false),
+                .Text { value, .. } => {
+                    let sc = cg.intern_str(value)
+                    fb.emit(.OpConst(sc))
+                },
+                .Expr { expr: ce, .. } => cg.emit_expr(mut fb, ce, false),
+                .Spread { .. } => {},
+            }
+        }
+        fb.emit(.OpEmptyList)
+        for _ in 0..children.len() {
+            fb.emit(.OpListCons)
+        }
+        return
+    }
+
+    // General case with `{..spread}`: accumulate via `list.append`
+    fb.emit(.OpEmptyList)
+    let append_const = cg.add_const(.BuiltinFnRef("list.append"))
+    for i in 0..children.len() {
+        let acc_slot = fb.alloc_slot("")
+        fb.emit(.OpStore(acc_slot))
+        fb.emit(.OpConst(append_const))
+        fb.emit(.OpLoad(acc_slot))
+        match children[i] {
+            .Spread { expr: se, .. } => {
+                cg.emit_expr(mut fb, se, false)
+            },
+            .Element(el) => {
+                cg.emit_expr(mut fb, el, false)
+                fb.emit(.OpEmptyList)
+                fb.emit(.OpListCons)
+            },
+            .Text { value, .. } => {
+                let sc = cg.intern_str(value)
+                fb.emit(.OpConst(sc))
+                fb.emit(.OpEmptyList)
+                fb.emit(.OpListCons)
+            },
+            .Expr { expr: ce, .. } => {
+                cg.emit_expr(mut fb, ce, false)
+                fb.emit(.OpEmptyList)
+                fb.emit(.OpListCons)
+            },
+        }
+        fb.emit(.OpCall(2))
+    }
+}
+
+pub fn compile_program(checked: CheckedProgram) -> BytecodeProgram {
+    let cg = Codegen {
+        sm: SourceMap { files: checked.sm.files.clone(), contents: checked.sm.contents.clone() },
+        call_resolutions: checked.call_resolutions.clone(),
+        ident_resolutions: checked.ident_resolutions.clone(),
+        jsx_resolutions: checked.jsx_resolutions.clone(),
+        field_resolutions: checked.field_resolutions.clone(),
+        pipe_prepend_first_arg: checked.pipe_prepend_first_arg.clone(),
+        propagate_is_result: checked.propagate_is_result.clone(),
+        constants: [],
+        str_const_cache: Map.new<str, u32>(),
+        tag_names: [],
+        tag_ids: Map.new<str, u32>(),
+        handler_descs: [],
+        functions: [],
+        fn_ids: Map.new<str, u32>(),
+        refinement_fn_ids: Map.new<str, u32>(),
+    }
+
+    // Reserve canonical tag IDs for Option and Result (0=Some, 1=None, 2=Ok, 3=Err, 4=IoError, 5=ParseError, 6=HttpError)
+    let _ = cg.intern_tag("Some")
+    let _ = cg.intern_tag("None")
+    let _ = cg.intern_tag("Ok")
+    let _ = cg.intern_tag("Err")
+    let _ = cg.intern_tag("IoError")
+    let _ = cg.intern_tag("ParseError")
+    let _ = cg.intern_tag("HttpError")
+    let _ = cg.intern_tag("JsonNull")
+    let _ = cg.intern_tag("JsonBool")
+    let _ = cg.intern_tag("JsonNumber")
+    let _ = cg.intern_tag("JsonString")
+    let _ = cg.intern_tag("JsonArray")
+    let _ = cg.intern_tag("JsonObject")
+
+    // Pass 1: Pre-allocate function IDs for all top-level functions and refinement `.check` functions
+    for m_i in 0..checked.modules.len() {
+        let mod_idx = m_i.to_u32()
+        let lm = checked.modules[m_i]
+        for item_i in 0..lm.module.items.len() {
+            if lm.module.items[item_i] is .Fn(fd) {
+                let fid = cg.functions.len().to_u32()
+                cg.fn_ids.insert(fn_key(mod_idx, fd.name), fid)
+                cg.functions.push(CompiledFn {
+                    id: fid,
+                    name: fd.name.clone(),
+                    arity: fd.params.len().to_u16(),
+                    local_count: fd.params.len().to_u16(),
+                    code: [],
+                })
+            }
+        }
+    }
+
+    let ref_keys = checked.refinements.keys_view()
+    for i in 0..ref_keys.len() {
+        let rk = ref_keys[i]
+        let fid = cg.functions.len().to_u32()
+        cg.refinement_fn_ids.insert(rk.clone(), fid)
+        cg.functions.push(CompiledFn {
+            id: fid,
+            name: "${rk}.check",
+            arity: 1,
+            local_count: 1,
+            code: [],
+        })
+    }
+
+    // Pass 2: Compile refinement `.check` functions: `fn(self) { case pred { True -> .Some(self) False -> .None } }`
+    let some_tag = cg.intern_tag("Some")
+    let none_tag = cg.intern_tag("None")
+    for i in 0..ref_keys.len() {
+        let rk = ref_keys[i]
+        if checked.refinements.get_cloned(rk) is .Some(rdef) {
+            let fid = cg.refinement_fn_ids.get_cloned(rk) ?? 0u32
+            let fb = FnBuilder.new("${rdef.type_name}.check", 1, [])
+            fb.locals.push(LocalSlot { name: "self", slot: 0 })
+            cg.emit_expr(mut fb, rdef.pred, false)
+            let false_j = fb.emit_jump(.OpJumpIfFalse(0))
+            fb.emit(.OpLoad(0))
+            fb.emit(.OpMakeVariant { tag_id: some_tag, arity: 1 })
+            fb.emit(.OpReturn)
+            fb.patch_jump(false_j, fb.cur_ip())
+            fb.emit(.OpMakeVariant { tag_id: none_tag, arity: 0 })
+            fb.emit(.OpReturn)
+            cg.functions[fid.to_u64()] = CompiledFn {
+                id: fid,
+                name: fb.name,
+                arity: 1,
+                local_count: fb.max_locals,
+                code: move fb.code,
+            }
+        }
+    }
+
+    // Pass 3: Compile all top-level functions and tests
+    let tests: Vec<CompiledTest> = []
+    for m_i in 0..checked.modules.len() {
+        let mod_idx = m_i.to_u32()
+        let lm = checked.modules[m_i]
+        for item_i in 0..lm.module.items.len() {
+            match lm.module.items[item_i] {
+                .Fn(fd) => {
+                    let fid = cg.fn_ids.get_cloned(fn_key(mod_idx, fd.name)) ?? 0u32
+                    let fb = FnBuilder.new(fd.name.clone(), fd.params.len().to_u16(), [])
+                    for pi in 0..fd.params.len() {
+                        fb.locals.push(LocalSlot { name: fd.params[pi].name.clone(), slot: pi.to_u16() })
+                    }
+                    cg.emit_block(mut fb, fd.body, true)
+                    fb.emit(.OpReturn)
+                    cg.functions[fid.to_u64()] = CompiledFn {
+                        id: fid,
+                        name: fb.name,
+                        arity: fb.arity,
+                        local_count: fb.max_locals,
+                        code: move fb.code,
+                    }
+                },
+                .Test(td) => {
+                    // Only collect tests from the root module being tested
+                    if mod_idx == checked.root_idx {
+                        let fid = cg.functions.len().to_u32()
+                        cg.functions.push(CompiledFn {
+                            id: fid,
+                            name: "test:${td.name}",
+                            arity: 0,
+                            local_count: 0,
+                            code: [],
+                        })
+                        let fb = FnBuilder.new("test:${td.name}", 0, [])
+                        cg.emit_block(mut fb, td.body, true)
+                        fb.emit(.OpReturn)
+                        cg.functions[fid.to_u64()] = CompiledFn {
+                            id: fid,
+                            name: fb.name,
+                            arity: 0,
+                            local_count: fb.max_locals,
+                            code: move fb.code,
+                        }
+                        tests.push(CompiledTest {
+                            name: td.name.clone(),
+                            file: lm.display_path.clone(),
+                            line: td.span.line.to_u64(),
+                            fn_id: fid,
+                        })
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+
+    let main_fn_id = cg.fn_ids.get_cloned(fn_key(checked.root_idx, "main"))
+
+    BytecodeProgram {
+        constants: move cg.constants,
+        tag_names: move cg.tag_names,
+        handler_descs: move cg.handler_descs,
+        functions: move cg.functions,
+        main_fn_id,
+        tests,
+    }
+}

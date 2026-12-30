@@ -1,0 +1,342 @@
+namespace oxide
+
+pub fn dts_canonical_type_key(name: str) -> str {
+    if name == "URL" || name == "URLSearchParams" || name == "Response" || name == "Event" || name == "Element" || name == "VNode" {
+        name.clone()
+    } else {
+        "dts::${name}"
+    }
+}
+
+pub fn dts_iface_name_from_key(dts: DtsRegistry, type_key: str) -> Option<str> {
+    if type_key.starts_with("dts::") {
+        let v: view str = type_key[5..type_key.len()]
+        return .Some(v.to_owned())
+    }
+    if dts.interfaces.contains(type_key) {
+        return .Some(type_key.clone())
+    }
+    .None
+}
+
+pub fn dts_is_subtype(dts: DtsRegistry, sub_key: str, sup_key: str) -> bool {
+    let .Some(sub_name) = dts_iface_name_from_key(dts, sub_key) else { return false }
+    let .Some(sup_name) = dts_iface_name_from_key(dts, sup_key) else { return false }
+    if sub_name == sup_name {
+        return true
+    }
+    let queue: Vec<str> = [sub_name]
+    let visited: Vec<str> = []
+    let steps: u32 = 0
+    while queue.len() > 0 && steps < 64 {
+        let cur = try { queue.pop()? } catch { _ => break }
+        steps = steps + 1
+        let seen = false
+        for i in 0..visited.len() {
+            if visited[i] == cur { seen = true }
+        }
+        if seen { continue }
+        visited.push(cur.clone())
+        if dts.interfaces.get_view(cur) is .Some(iface) {
+            for i in 0..iface.extends_list.len() {
+                let base = iface.extends_list[i]
+                if base == sup_name {
+                    return true
+                }
+                queue.push(base.clone())
+            }
+        }
+    }
+    false
+}
+
+pub fn lower_dts_type(
+    mut inf: InferTable,
+    dts: DtsRegistry,
+    dt: DtsType,
+    depth: u32,
+) -> (Ty, bool, bool) {
+    if depth > 10 {
+        return (inf.fresh_ty_var(), false, false)
+    }
+    match dt {
+        .Str => (.Str, false, false),
+        .Num => (.Float, false, false),
+        .Bool => (.Bool, false, false),
+        .Void => (.Nil, false, false),
+        .Any => (inf.fresh_ty_var(), false, false),
+        .Nullable(inner) => {
+            let (ity, _, inner_list) = lower_dts_type(mut inf, dts, inner.view(), depth + 1)
+            let opt_ty: Ty = .Named { type_key: "Option", display_name: "Option", args: [ity] }
+            (opt_ty, true, inner_list)
+        },
+        .Array(elem) => {
+            let (ety, _, _) = lower_dts_type(mut inf, dts, elem.view(), depth + 1)
+            (.List(Box.new(ety)), false, true)
+        },
+        .Map(k, v) => {
+            let (kty, _, _) = lower_dts_type(mut inf, dts, k.view(), depth + 1)
+            let (vty, _, _) = lower_dts_type(mut inf, dts, v.view(), depth + 1)
+            (.Map(Box.new(kty), Box.new(vty)), false, false)
+        },
+        .Fn { params, ret } => {
+            let ptys: Vec<Ty> = []
+            for i in 0..params.len() {
+                let (pty, _, _) = lower_dts_type(mut inf, dts, params[i].ty, depth + 1)
+                ptys.push(pty)
+            }
+            let (rty, _, _) = lower_dts_type(mut inf, dts, ret.view(), depth + 1)
+            let fty: Ty = .Fn {
+                params: ptys,
+                ret: Box.new(rty),
+                needs_row: NeedsRow.empty(),
+                fails_row: FailsRow.empty(),
+            }
+            (fty, false, false)
+        },
+        .Union(branches) => {
+            if branches.len() > 0 {
+                return lower_dts_type(mut inf, dts, branches[0], depth + 1)
+            }
+            (inf.fresh_ty_var(), false, false)
+        },
+        .Named { name, .. } => {
+            if dts.type_aliases.get_cloned(name) is .Some(aliased) {
+                return lower_dts_type(mut inf, dts, aliased, depth + 1)
+            }
+            let key = dts_canonical_type_key(name)
+            (.Named { type_key: key, display_name: name.clone(), args: [] }, false, false)
+        },
+    }
+}
+
+pub fn lookup_dts_prop_in_hierarchy(dts: DtsRegistry, iface_name: str, prop_name: str) -> Option<DtsProp> {
+    let queue: Vec<str> = [iface_name.clone()]
+    let visited: Vec<str> = []
+    let steps: u32 = 0
+    while queue.len() > 0 && steps < 64 {
+        let cur = try { queue.pop()? } catch { _ => break }
+        steps = steps + 1
+        let seen = false
+        for i in 0..visited.len() {
+            if visited[i] == cur { seen = true }
+        }
+        if seen { continue }
+        visited.push(cur.clone())
+
+        if dts.interfaces.get_view(cur) is .Some(iface) {
+            for i in 0..iface.props.len() {
+                if iface.props[i].snake_name == prop_name || iface.props[i].js_name == prop_name {
+                    return .Some(iface.props[i].clone())
+                }
+            }
+            for i in 0..iface.extends_list.len() {
+                queue.push(iface.extends_list[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn lookup_dts_methods_in_hierarchy(dts: DtsRegistry, iface_name: str, method_name: str) -> Vec<DtsMethod> {
+    let out: Vec<DtsMethod> = []
+    let queue: Vec<str> = [iface_name.clone()]
+    let visited: Vec<str> = []
+    let steps: u32 = 0
+    while queue.len() > 0 && steps < 64 {
+        let cur = try { queue.pop()? } catch { _ => break }
+        steps = steps + 1
+        let seen = false
+        for i in 0..visited.len() {
+            if visited[i] == cur { seen = true }
+        }
+        if seen { continue }
+        visited.push(cur.clone())
+
+        if dts.interfaces.get_view(cur) is .Some(iface) {
+            for i in 0..iface.methods.len() {
+                if iface.methods[i].snake_name == method_name || iface.methods[i].js_name == method_name {
+                    out.push(iface.methods[i].clone())
+                }
+            }
+            for i in 0..iface.extends_list.len() {
+                queue.push(iface.extends_list[i].clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn dts_method_accepts_arity(m: DtsMethod, argc: u64) -> bool {
+    let min_req: u64 = 0
+    let has_rest = false
+    for i in 0..m.params.len() {
+        if m.params[i].rest {
+            has_rest = true
+        } else if !m.params[i].optional {
+            min_req = min_req + 1
+        }
+    }
+    if argc < min_req {
+        return false
+    }
+    if has_rest {
+        return true
+    }
+    argc <= m.params.len()
+}
+
+pub fn select_dts_overload(methods: [DtsMethod], argc: u64) -> Option<DtsMethod> {
+    // Prefer exact arity match first, then optional/rest match, else fallback to first overload
+    for i in 0..methods.len() {
+        if methods[i].params.len() == argc && !has_rest_param(methods[i]) {
+            return .Some(methods[i].clone())
+        }
+    }
+    for i in 0..methods.len() {
+        if dts_method_accepts_arity(methods[i], argc) {
+            return .Some(methods[i].clone())
+        }
+    }
+    if methods.len() > 0 {
+        return .Some(methods[0].clone())
+    }
+    .None
+}
+
+priv fn has_rest_param(m: DtsMethod) -> bool {
+    for i in 0..m.params.len() {
+        if m.params[i].rest { return true }
+    }
+    false
+}
+
+pub fn dts_param_type_at(m: DtsMethod, arg_idx: u64) -> DtsType {
+    if m.params.len() == 0 {
+        return .Any
+    }
+    if arg_idx < m.params.len() {
+        let p = m.params[arg_idx]
+        if p.rest {
+            if p.ty is .Array(elem) {
+                return elem.get()
+            }
+        }
+        return p.ty.clone()
+    }
+    let last = m.params[m.params.len() - 1]
+    if last.rest {
+        if last.ty is .Array(elem) {
+            return elem.get()
+        }
+        return last.ty.clone()
+    }
+    .Any
+}
+
+pub fn arg_matches_dts_type(
+    mut inf: InferTable,
+    dts: DtsRegistry,
+    actual: Ty,
+    expected_dt: DtsType,
+    depth: u32,
+) -> bool {
+    if depth > 8 { return true }
+    let ra = inf.resolve_ty(actual)
+    if ra is .Error { return true }
+
+    match expected_dt {
+        .Any => true,
+        .Num => {
+            if (ra is .Int) || (ra is .Float) {
+                return true
+            }
+            unify_ty(mut inf, ra, .Float)
+        },
+        .Str => unify_ty(mut inf, ra, .Str),
+        .Bool => unify_ty(mut inf, ra, .Bool),
+        .Void => unify_ty(mut inf, ra, .Nil),
+        .Union(branches) => {
+            for i in 0..branches.len() {
+                // Non-destructive check for union alternatives (`string | URL`)
+                if matches_dts_branch_non_destructive(inf, dts, ra.clone(), branches[i], depth + 1) {
+                    return true
+                }
+            }
+            let (first_ty, _, _) = lower_dts_type(mut inf, dts, branches[0], depth + 1)
+            unify_ty(mut inf, ra, first_ty)
+        },
+        .Nullable(inner) => {
+            // Accept either `Option(T)` or direct `T` for optional/nullable JS parameters!
+            if matches_dts_branch_non_destructive(inf, dts, ra.clone(), inner.view(), depth + 1) {
+                return true
+            }
+            let (ity, _, _) = lower_dts_type(mut inf, dts, inner.view(), depth + 1)
+            let opt_ty: Ty = .Named { type_key: "Option", display_name: "Option", args: [ity] }
+            unify_ty(mut inf, ra, opt_ty)
+        },
+        .Named { name, .. } => {
+            if dts.type_aliases.get_cloned(name) is .Some(aliased) {
+                return arg_matches_dts_type(mut inf, dts, ra, aliased, depth + 1)
+            }
+            let exp_key = dts_canonical_type_key(name)
+            if ra is .Named { type_key: act_key, .. } {
+                if act_key == exp_key || dts_is_subtype(dts, act_key, exp_key) {
+                    return true
+                }
+            }
+            let (exp_ty, _, _) = lower_dts_type(mut inf, dts, expected_dt, depth + 1)
+            unify_ty(mut inf, ra, exp_ty)
+        },
+        _ => {
+            let (exp_ty, _, _) = lower_dts_type(mut inf, dts, expected_dt, depth + 1)
+            unify_ty(mut inf, ra, exp_ty)
+        },
+    }
+}
+
+priv fn matches_dts_branch_non_destructive(
+    inf: InferTable,
+    dts: DtsRegistry,
+    ra: Ty,
+    branch: DtsType,
+    depth: u32,
+) -> bool {
+    if depth > 8 { return false }
+    match branch {
+        .Any => true,
+        .Str => ra is .Str,
+        .Num => (ra is .Int) || (ra is .Float),
+        .Bool => ra is .Bool,
+        .Void => ra is .Nil,
+        .Named { name, .. } => {
+            if dts.type_aliases.get_cloned(name) is .Some(aliased) {
+                return matches_dts_branch_non_destructive(inf, dts, ra, aliased, depth + 1)
+            }
+            let exp_key = dts_canonical_type_key(name)
+            match ra {
+                .Named { type_key: act_key, .. } => act_key == exp_key || dts_is_subtype(dts, act_key, exp_key),
+                _ => false,
+            }
+        },
+        .Array(_) => ra is .List(_),
+        .Map(_, _) => ra is .Map(_, _),
+        .Fn { .. } => ra is .Fn { .. },
+        _ => false,
+    }
+}
+
+pub fn ambient_var_required_effect(var_name: str) -> str {
+    if var_name == "location" { return "Location" }
+    if var_name == "document" { return "Dom" }
+    if var_name == "local_storage" || var_name == "session_storage" { return "Storage" }
+    if var_name == "history" { return "History" }
+    if var_name == "navigator" { return "Navigator" }
+    if var_name == "window" { return "Window" }
+    "Web"
+}
+
+pub fn is_web_sub_effect(eff: str) -> bool {
+    eff == "Web" || eff == "Location" || eff == "Dom" || eff == "Storage"
+        || eff == "History" || eff == "Navigator" || eff == "Window" || eff == "Fetch"
+}

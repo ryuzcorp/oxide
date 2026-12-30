@@ -1,0 +1,1293 @@
+namespace oxide
+
+pub struct VNodeAttr {
+    pub name: str,
+    pub val: Value,
+}
+
+pub enum VNodeObj {
+    None,
+    Text(str),
+    Fragment(Vec<u32>),
+    Element {
+        tag: str,
+        attrs: Vec<VNodeAttr>,
+        children: Vec<u32>,
+    },
+}
+
+pub struct UrlParamPair {
+    pub key: str,
+    pub val: str,
+}
+
+pub struct UrlParamsObj {
+    pub pairs: Vec<UrlParamPair>,
+}
+
+pub struct UrlObj {
+    pub protocol: str,
+    pub hostname: str,
+    pub port: str,
+    pub pathname: str,
+    pub params: Vec<UrlParamPair>,
+    pub hash: str,
+}
+
+pub struct ResponseObj {
+    pub status: i64,
+    pub status_text: str,
+    pub url: str,
+    pub body: str,
+    pub headers: Map<str, str>,
+}
+
+pub struct DomElemObj {
+    pub tag: str,
+    pub id: str,
+    pub text: str,
+    pub val: str,
+    pub attrs: Map<str, str>,
+}
+
+pub struct DomEventObj {
+    pub event_type: str,
+    pub val: str,
+    pub checked: bool,
+    pub key: str,
+    pub client_x: i64,
+    pub client_y: i64,
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'A' + (n - 10) }
+}
+
+priv fn from_hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(10 + (b - 'a')) }
+    if b >= 'A' && b <= 'F' { return .Some(10 + (b - 'A')) }
+    .None
+}
+
+priv fn is_uri_unreserved(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '-' || b == '_' || b == '.' || b == '!' || b == '~' || b == '*' || b == '\'' || b == '(' || b == ')'
+}
+
+pub fn encode_uri_component_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() * 2)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_uri_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit((b >> 4) & 0x0F))
+            out.push_byte(hex_digit(b & 0x0F))
+        }
+    }
+    try { std.bytes.Bytes.into_str(move out)? } catch { _ => s.clone() }
+}
+
+pub fn decode_uri_component_str(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' {
+            if i + 2 >= s.len() {
+                return .None
+            }
+            let hi = from_hex_digit(s.byte(i + 1))?
+            let lo = from_hex_digit(s.byte(i + 2))?
+            out.push_byte((hi << 4) | lo)
+            i = i + 3
+        } else {
+            out.push_byte(b)
+            i = i + 1
+        }
+    }
+    try { .Some(std.bytes.Bytes.into_str(move out)?) } catch { _ => .None }
+}
+
+priv fn decode_form_component(s: str) -> str {
+    let plus_to_space = s.replace("+", " ")
+    decode_uri_component_str(plus_to_space) ?? s.clone()
+}
+
+pub fn parse_query_pairs(raw: str) -> Vec<UrlParamPair> {
+    let q = if raw.starts_with("?") {
+        let v: view str = raw[1..raw.len()]
+        v.to_owned()
+    } else {
+        raw.clone()
+    }
+    let pairs: Vec<UrlParamPair> = []
+    if q.is_empty() {
+        return pairs
+    }
+    let parts = q.split("&")
+    for i in 0..parts.len() {
+        let seg = parts[i]
+        if seg.is_empty() {
+            continue
+        }
+        let eq_idx: Option<u64> = try { .Some(seg.find("=")?) } catch { _ => .None }
+        if eq_idx is .Some(at) {
+            let k_v: view str = seg[0..at]
+            let v_v: view str = seg[at + 1..seg.len()]
+            pairs.push(UrlParamPair {
+                key: decode_form_component(k_v.to_owned()),
+                val: decode_form_component(v_v.to_owned()),
+            })
+        } else {
+            pairs.push(UrlParamPair {
+                key: decode_form_component(seg),
+                val: "",
+            })
+        }
+    }
+    pairs
+}
+
+pub fn format_query_pairs(pairs: [UrlParamPair]) -> str {
+    let out = ""
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("&") }
+        out.push(encode_uri_component_str(pairs[i].key).replace("%20", "+"))
+        out.push("=")
+        out.push(encode_uri_component_str(pairs[i].val).replace("%20", "+"))
+    }
+    out
+}
+
+pub fn url_host(u: UrlObj) -> str {
+    if u.port.is_empty() {
+        u.hostname.clone()
+    } else {
+        "${u.hostname}:${u.port}"
+    }
+}
+
+pub fn url_origin(u: UrlObj) -> str {
+    "${u.protocol}//${url_host(u)}"
+}
+
+pub fn url_search(u: UrlObj) -> str {
+    if u.params.len() == 0 {
+        ""
+    } else {
+        "?${format_query_pairs(u.params)}"
+    }
+}
+
+pub fn url_href(u: UrlObj) -> str {
+    let path = if u.pathname.is_empty() { "/" } else { u.pathname.clone() }
+    "${url_origin(u)}${path}${url_search(u)}${u.hash}"
+}
+
+pub fn parse_url_str(raw: str) -> Option<UrlObj> {
+    let s = raw.trim()
+    let scheme_pos: Option<u64> = try { .Some(s.find("://")?) } catch { _ => .None }
+    let .Some(sp) = scheme_pos else { return .None }
+    if sp == 0 {
+        return .None
+    }
+    let proto_v: view str = s[0..sp]
+    let protocol = "${proto_v.to_owned()}:"
+    let rest_v: view str = s[sp + 3..s.len()]
+    let rest = rest_v.to_owned()
+
+    // Extract `#hash`
+    let hash = ""
+    let before_hash = rest.clone()
+    let hash_pos: Option<u64> = try { .Some(before_hash.find("#")?) } catch { _ => .None }
+    if hash_pos is .Some(hp) {
+        let h_v: view str = before_hash[hp..before_hash.len()]
+        let b_v: view str = before_hash[0..hp]
+        hash = if h_v.len() <= 1 { "" } else { h_v.to_owned() }
+        before_hash = b_v.to_owned()
+    }
+
+    // Extract `?query`
+    let query_str = ""
+    let before_query = before_hash.clone()
+    let q_pos: Option<u64> = try { .Some(before_query.find("?")?) } catch { _ => .None }
+    if q_pos is .Some(qp) {
+        let q_v: view str = before_query[qp + 1..before_query.len()]
+        let b_v: view str = before_query[0..qp]
+        query_str = q_v.to_owned()
+        before_query = b_v.to_owned()
+    }
+
+    // Split authority and pathname
+    let authority = before_query.clone()
+    let pathname = "/"
+    let slash_pos: Option<u64> = try { .Some(before_query.find("/")?) } catch { _ => .None }
+    if slash_pos is .Some(slp) {
+        let a_v: view str = before_query[0..slp]
+        let p_v: view str = before_query[slp..before_query.len()]
+        authority = a_v.to_owned()
+        pathname = p_v.to_owned()
+    }
+    if authority.is_empty() {
+        return .None
+    }
+
+    let hostname = authority.clone()
+    let port = ""
+    let colon_pos: Option<u64> = try { .Some(authority.find(":")?) } catch { _ => .None }
+    if colon_pos is .Some(cp) {
+        let h_v: view str = authority[0..cp]
+        let p_v: view str = authority[cp + 1..authority.len()]
+        hostname = h_v.to_owned()
+        port = p_v.to_owned()
+    }
+    if hostname.is_empty() {
+        return .None
+    }
+
+    .Some(UrlObj {
+        protocol,
+        hostname,
+        port,
+        pathname,
+        params: parse_query_pairs(query_str),
+        hash,
+    })
+}
+
+pub fn parse_url_with_base(rel: str, base: str) -> Option<UrlObj> {
+    if parse_url_str(rel) is .Some(abs) {
+        return .Some(abs)
+    }
+    let b = parse_url_str(base)?
+    if rel.starts_with("/") {
+        return parse_url_str("${url_origin(b)}${rel}")
+    }
+    if rel.starts_with("?") {
+        return parse_url_str("${url_origin(b)}${b.pathname}${rel}")
+    }
+    if rel.starts_with("#") {
+        return parse_url_str("${url_origin(b)}${b.pathname}${url_search(b)}${rel}")
+    }
+    let parent_opt: Option<str> = try { .Some(std.path.parent(b.pathname)?) } catch { _ => .None }
+    let dir = match parent_opt {
+        .Some(p) => if p.ends_with("/") { p } else { "${p}/" },
+        .None => "/",
+    }
+    parse_url_str("${url_origin(b)}${dir}${rel}")
+}
+
+priv fn escape_html_text(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move out)? } catch { _ => s.clone() }
+}
+
+priv fn is_void_html_tag(tag: str) -> bool {
+    tag == "area" || tag == "base" || tag == "br" || tag == "col" || tag == "embed"
+        || tag == "hr" || tag == "img" || tag == "input" || tag == "link"
+        || tag == "meta" || tag == "param" || tag == "source" || tag == "track" || tag == "wbr"
+}
+
+pub fn Vm.alloc_vnode(mut vm: Vm, move node: VNodeObj) -> u32 {
+    let id = vm.vnodes.len().to_u32()
+    vm.vnodes.push(move node)
+    id
+}
+
+pub fn Vm.normalize_vnode_child_into(mut vm: Vm, val: Value, mut out_ids: Vec<u32>) {
+    match val {
+        .VNode(vid) => {
+            match vm.vnodes[vid.to_u64()] {
+                .None => {},
+                .Fragment(fids) => {
+                    let copy = fids.clone()
+                    for i in 0..copy.len() {
+                        out_ids.push(copy[i])
+                    }
+                },
+                _ => out_ids.push(vid),
+            }
+        },
+        .Nil => {},
+        .Str(sid) => {
+            let s = vm.get_str(sid)
+            let tid = vm.alloc_vnode(.Text(s))
+            out_ids.push(tid)
+        },
+        .Int(n) => {
+            let tid = vm.alloc_vnode(.Text("${n}"))
+            out_ids.push(tid)
+        },
+        .Float(f) => {
+            let tid = vm.alloc_vnode(.Text("${f}"))
+            out_ids.push(tid)
+        },
+        .Bool(b) => {
+            let s = if b { "True" } else { "False" }
+            let tid = vm.alloc_vnode(.Text(s))
+            out_ids.push(tid)
+        },
+        .Variant(var_id) => {
+            // Option(VNode): `.Some(inner)` -> normalize `inner`, `.None` -> skip
+            let tag = vm.variants[var_id.to_u64()].tag_id
+            if tag == 0 && vm.variants[var_id.to_u64()].fields.len() == 1 {
+                let inner = vm.variants[var_id.to_u64()].fields[0]
+                vm.normalize_vnode_child_into(inner, mut out_ids)
+            }
+        },
+        _ => {},
+    }
+}
+
+pub fn Vm.render_vnode_html(vm: Vm, vid: u32) -> str {
+    let idx = vid.to_u64()
+    if idx >= vm.vnodes.len() {
+        return ""
+    }
+    match vm.vnodes[idx] {
+        .None => "",
+        .Text(t) => escape_html_text(t),
+        .Fragment(children) => {
+            let out = ""
+            for i in 0..children.len() {
+                out.push(vm.render_vnode_html(children[i]))
+            }
+            out
+        },
+        .Element { tag, attrs, children } => {
+            if tag == "#fragment" {
+                let out = ""
+                for i in 0..children.len() {
+                    out.push(vm.render_vnode_html(children[i]))
+                }
+                return out
+            }
+            let out = "<${tag}"
+            for i in 0..attrs.len() {
+                let aname = attrs[i].name
+                if aname.starts_with("on_") || aname.starts_with("on-") {
+                    continue
+                }
+                let aval = attrs[i].val
+                match aval {
+                    .Bool(true) => {
+                        out.push(" ${aname}")
+                    },
+                    .Bool(false) => {},
+                    .Nil => {},
+                    .Str(sid) => {
+                        out.push(" ${aname}=\"${escape_html_text(vm.get_str(sid))}\"")
+                    },
+                    .Int(n) => {
+                        out.push(" ${aname}=\"${n}\"")
+                    },
+                    .Float(f) => {
+                        out.push(" ${aname}=\"${f}\"")
+                    },
+                    .Variant(var_id) => {
+                        let vtag = vm.variants[var_id.to_u64()].tag_id
+                        if vtag == 0 && vm.variants[var_id.to_u64()].fields.len() == 1 {
+                            let inner = vm.variants[var_id.to_u64()].fields[0]
+                            out.push(" ${aname}=\"${escape_html_text(vm.format_value(inner))}\"")
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            out.push(">")
+            if is_void_html_tag(tag) {
+                return out
+            }
+            for i in 0..children.len() {
+                out.push(vm.render_vnode_html(children[i]))
+            }
+            out.push("</${tag}>")
+            out
+        },
+    }
+}
+
+// =========================================================================
+// Simple RFC-8259 JSON parser / stringifier for `JsonValue` in Blood VM
+// =========================================================================
+
+priv fn skip_json_ws(s: str, mut pos: u64) {
+    while pos < s.len() {
+        let b = s.byte(pos)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            pos = pos + 1
+        } else {
+            break
+        }
+    }
+}
+
+priv fn Vm.parse_json_rec(mut vm: Vm, s: str, mut pos: u64) -> Option<Value> {
+    skip_json_ws(s, mut pos)
+    if pos >= s.len() {
+        return .None
+    }
+    let b = s.byte(pos)
+    if b == 'n' {
+        if pos + 4 <= s.len() && (s[pos..pos + 4] == "null") {
+            pos = pos + 4
+            return .Some(vm.alloc_variant(7, [])) // JsonNull
+        }
+        return .None
+    }
+    if b == 't' {
+        if pos + 4 <= s.len() && (s[pos..pos + 4] == "true") {
+            pos = pos + 4
+            return .Some(vm.alloc_variant(8, [.Bool(true)])) // JsonBool
+        }
+        return .None
+    }
+    if b == 'f' {
+        if pos + 5 <= s.len() && (s[pos..pos + 5] == "false") {
+            pos = pos + 5
+            return .Some(vm.alloc_variant(8, [.Bool(false)])) // JsonBool
+        }
+        return .None
+    }
+    if b == '"' {
+        let str_val = parse_json_str_lit(s, mut pos)?
+        let sv = vm.alloc_str(str_val)
+        return .Some(vm.alloc_variant(10, [sv])) // JsonString
+    }
+    if b == '[' {
+        pos = pos + 1
+        skip_json_ws(s, mut pos)
+        let elems: Vec<Value> = []
+        if pos < s.len() && s.byte(pos) == ']' {
+            pos = pos + 1
+            let lv = vm.vec_to_list(elems)
+            return .Some(vm.alloc_variant(11, [lv])) // JsonArray
+        }
+        loop {
+            let item = vm.parse_json_rec(s, mut pos)?
+            elems.push(item)
+            skip_json_ws(s, mut pos)
+            if pos >= s.len() { return .None }
+            if s.byte(pos) == ',' {
+                pos = pos + 1
+                continue
+            }
+            if s.byte(pos) == ']' {
+                pos = pos + 1
+                break
+            }
+            return .None
+        }
+        let lv = vm.vec_to_list(elems)
+        return .Some(vm.alloc_variant(11, [lv]))
+    }
+    if b == '{' {
+        pos = pos + 1
+        skip_json_ws(s, mut pos)
+        let entries: Vec<MapEntry> = []
+        if pos < s.len() && s.byte(pos) == '}' {
+            pos = pos + 1
+            let mid = vm.maps.len().to_u32()
+            vm.maps.push(MapObj { entries })
+            return .Some(vm.alloc_variant(12, [.Map(mid)])) // JsonObject
+        }
+        loop {
+            skip_json_ws(s, mut pos)
+            if pos >= s.len() || s.byte(pos) != '"' { return .None }
+            let key_s = parse_json_str_lit(s, mut pos)?
+            skip_json_ws(s, mut pos)
+            if pos >= s.len() || s.byte(pos) != ':' { return .None }
+            pos = pos + 1
+            let val_v = vm.parse_json_rec(s, mut pos)?
+            let ks = vm.alloc_str(key_s)
+            // Replace if duplicate key
+            let replaced = false
+            for ei in 0..entries.len() {
+                if vm.values_equal(entries[ei].key, ks) {
+                    entries[ei] = MapEntry { key: ks, val: val_v }
+                    replaced = true
+                }
+            }
+            if !replaced {
+                entries.push(MapEntry { key: ks, val: val_v })
+            }
+            skip_json_ws(s, mut pos)
+            if pos >= s.len() { return .None }
+            if s.byte(pos) == ',' {
+                pos = pos + 1
+                continue
+            }
+            if s.byte(pos) == '}' {
+                pos = pos + 1
+                break
+            }
+            return .None
+        }
+        let mid = vm.maps.len().to_u32()
+        vm.maps.push(MapObj { entries })
+        return .Some(vm.alloc_variant(12, [.Map(mid)]))
+    }
+    if b == '-' || (b >= '0' && b <= '9') {
+        let start = pos
+        if s.byte(pos) == '-' { pos = pos + 1 }
+        while pos < s.len() {
+            let ch = s.byte(pos)
+            if (ch >= '0' && ch <= '9') || ch == '.' || ch == 'e' || ch == 'E' || ch == '+' || ch == '-' {
+                pos = pos + 1
+            } else {
+                break
+            }
+        }
+        let num_v: view str = s[start..pos]
+        let f: Option<f64> = try { .Some(std.num.parse_f64(num_v.to_owned())?) } catch { _ => .None }
+        let fv = f?
+        return .Some(vm.alloc_variant(9, [.Float(fv)])) // JsonNumber
+    }
+    .None
+}
+
+priv fn parse_json_str_lit(s: str, mut pos: u64) -> Option<str> {
+    if pos >= s.len() || s.byte(pos) != '"' {
+        return .None
+    }
+    pos = pos + 1
+    let buf = std.bytes.Bytes.new()
+    while pos < s.len() {
+        let ch = s.byte(pos)
+        if ch == '"' {
+            pos = pos + 1
+            return try { .Some(std.bytes.Bytes.into_str(move buf)?) } catch { _ => .None }
+        }
+        if ch == '\\' {
+            pos = pos + 1
+            if pos >= s.len() { return .None }
+            let esc = s.byte(pos)
+            pos = pos + 1
+            match esc {
+                '"' => buf.push_byte('"'),
+                '\\' => buf.push_byte('\\'),
+                '/' => buf.push_byte('/'),
+                'n' => buf.push_byte('\n'),
+                'r' => buf.push_byte('\r'),
+                't' => buf.push_byte('\t'),
+                _ => buf.push_byte(esc),
+            }
+        } else {
+            buf.push_byte(ch)
+            pos = pos + 1
+        }
+    }
+    .None
+}
+
+pub fn Vm.parse_json_value(mut vm: Vm, text: str) -> Option<Value> {
+    let pos: u64 = 0
+    let v = vm.parse_json_rec(text, mut pos)?
+    skip_json_ws(text, mut pos)
+    if pos != text.len() {
+        return .None
+    }
+    .Some(v)
+}
+
+pub fn Vm.stringify_json_value(vm: Vm, val: Value) -> str {
+    if val is .Variant(vid) {
+        let vo = vm.variants[vid.to_u64()]
+        if vo.tag_id == 7 { return "null" }
+        if vo.tag_id == 8 && vo.fields.len() == 1 {
+            return match vo.fields[0] {
+                .Bool(true) => "true",
+                _ => "false",
+            }
+        }
+        if vo.tag_id == 9 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Float(f) {
+                let as_i = f.to_i64()
+                if as_i.to_f64() == f {
+                    return "${as_i}"
+                }
+                return "${f}"
+            }
+        }
+        if vo.tag_id == 10 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Str(sid) {
+                return std.json.encode<str>(vm.get_str(sid))
+            }
+        }
+        if vo.tag_id == 11 && vo.fields.len() == 1 {
+            if vo.fields[0] is .List(lid) {
+                let items = vm.list_to_vec(lid)
+                let out = "["
+                for i in 0..items.len() {
+                    if i > 0 { out.push(",") }
+                    out.push(vm.stringify_json_value(items[i]))
+                }
+                out.push("]")
+                return out
+            }
+        }
+        if vo.tag_id == 12 && vo.fields.len() == 1 {
+            if vo.fields[0] is .Map(mid) {
+                let entries = vm.maps[mid.to_u64()].entries
+                let out = "{"
+                for i in 0..entries.len() {
+                    if i > 0 { out.push(",") }
+                    let kstr = match entries[i].key {
+                        .Str(ks) => vm.get_str(ks),
+                        other => vm.format_value(other),
+                    }
+                    out.push(std.json.encode<str>(kstr))
+                    out.push(":")
+                    out.push(vm.stringify_json_value(entries[i].val))
+                }
+                out.push("}")
+                return out
+            }
+        }
+    }
+    "null"
+}
+
+
+pub fn Vm.alloc_url(mut vm: Vm, move u: UrlObj) -> Value {
+    let id = vm.urls.len().to_u32()
+    vm.urls.push(move u)
+    .Url(id)
+}
+
+pub fn Vm.alloc_url_params(mut vm: Vm, move pairs: Vec<UrlParamPair>) -> Value {
+    let id = vm.url_params.len().to_u32()
+    vm.url_params.push(UrlParamsObj { pairs })
+    .UrlParams(id)
+}
+
+pub fn Vm.get_web_prop(mut vm: Vm, target: Value, prop: str) -> Value {
+    match target {
+        .Url(uid) => {
+            let u = vm.urls[uid.to_u64()].clone()
+            if prop == "href" { return vm.alloc_str(url_href(u)) }
+            if prop == "origin" { return vm.alloc_str(url_origin(u)) }
+            if prop == "protocol" { return vm.alloc_str(u.protocol) }
+            if prop == "host" { return vm.alloc_str(url_host(u)) }
+            if prop == "hostname" { return vm.alloc_str(u.hostname) }
+            if prop == "port" { return vm.alloc_str(u.port) }
+            if prop == "pathname" { return vm.alloc_str(u.pathname) }
+            if prop == "search" { return vm.alloc_str(url_search(u)) }
+            if prop == "hash" { return vm.alloc_str(u.hash) }
+            if prop == "username" || prop == "password" { return vm.alloc_str("") }
+            if prop == "search_params" || prop == "searchParams" { return vm.alloc_url_params(u.params) }
+            .Nil
+        },
+        .DomEvent(eid) => {
+            let ev = vm.dom_events[eid.to_u64()].clone()
+            if prop == "event_type" || prop == "type" { return vm.alloc_str(ev.event_type) }
+            if prop == "value" { return vm.alloc_str(ev.val) }
+            if prop == "checked" { return .Bool(ev.checked) }
+            if prop == "key" { return vm.alloc_str(ev.key) }
+            if prop == "client_x" || prop == "clientX" { return .Int(ev.client_x) }
+            if prop == "client_y" || prop == "clientY" { return .Int(ev.client_y) }
+            .Nil
+        },
+        .Response(rid) => {
+            let resp = vm.responses[rid.to_u64()].clone()
+            if prop == "status" { return .Int(resp.status) }
+            if prop == "ok" { return .Bool(resp.status >= 200 && resp.status < 300) }
+            if prop == "status_text" || prop == "statusText" { return vm.alloc_str(resp.status_text) }
+            if prop == "url" { return vm.alloc_str(resp.url) }
+            if prop == "body" { return vm.alloc_str(resp.body) }
+            .Nil
+        },
+        _ => .Nil,
+    }
+}
+
+pub fn Vm.exec_web_builtin(mut vm: Vm, name: str, args: [Value]) -> Option<StepOutcome> {
+    // URL.*
+    if name == "URL.parse" || name == "URL.new" {
+        if args[0] is .Str(sid) {
+            return match parse_url_str(vm.get_str(sid)) {
+                .Some(u) => {
+                    let uv = vm.alloc_url(move u)
+                    .Some(.Done(vm.make_some(uv)))
+                },
+                .None => .Some(.Done(vm.make_none())),
+            }
+        }
+    }
+    if name == "URL.parse_with_base" {
+        if (args[0] is .Str(rs)) && (args[1] is .Str(bs)) {
+            return match parse_url_with_base(vm.get_str(rs), vm.get_str(bs)) {
+                .Some(u) => {
+                    let uv = vm.alloc_url(move u)
+                    .Some(.Done(vm.make_some(uv)))
+                },
+                .None => .Some(.Done(vm.make_none())),
+            }
+        }
+    }
+    if name == "URL.search_param" {
+        if (args[0] is .Url(uid)) && (args[1] is .Str(ks)) {
+            let key = vm.get_str(ks)
+            let params = vm.urls[uid.to_u64()].params.clone()
+            for i in 0..params.len() {
+                if params[i].key == key {
+                    let sv = vm.alloc_str(params[i].val)
+                    return .Some(.Done(vm.make_some(sv)))
+                }
+            }
+            return .Some(.Done(vm.make_none()))
+        }
+    }
+    if name == "URL.with_pathname" {
+        if (args[0] is .Url(uid)) && (args[1] is .Str(ps)) {
+            let u = vm.urls[uid.to_u64()].clone()
+            let p = vm.get_str(ps)
+            let norm_p = if p.starts_with("/") { p } else { "/${p}" }
+            return .Some(.Done(vm.alloc_url(UrlObj { pathname: norm_p, ..u })))
+        }
+    }
+    if name == "URL.with_search_param" {
+        if (args[0] is .Url(uid)) && (args[1] is .Str(ks)) && (args[2] is .Str(vs)) {
+            let u = vm.urls[uid.to_u64()].clone()
+            let key = vm.get_str(ks)
+            let val = vm.get_str(vs)
+            let next_p: Vec<UrlParamPair> = []
+            let replaced = false
+            for i in 0..u.params.len() {
+                if u.params[i].key == key {
+                    if !replaced {
+                        next_p.push(UrlParamPair { key: key.clone(), val: val.clone() })
+                        replaced = true
+                    }
+                } else {
+                    next_p.push(u.params[i].clone())
+                }
+            }
+            if !replaced {
+                next_p.push(UrlParamPair { key, val })
+            }
+            return .Some(.Done(vm.alloc_url(UrlObj { params: next_p, ..u })))
+        }
+    }
+    if name == "URL.with_hash" {
+        if (args[0] is .Url(uid)) && (args[1] is .Str(hs)) {
+            let u = vm.urls[uid.to_u64()].clone()
+            let h = vm.get_str(hs)
+            let norm_h = if h.is_empty() || h == "#" {
+                ""
+            } else if h.starts_with("#") {
+                h
+            } else {
+                "#${h}"
+            }
+            return .Some(.Done(vm.alloc_url(UrlObj { hash: norm_h, ..u })))
+        }
+    }
+    if name == "URL.to_string" {
+        if args[0] is .Url(uid) {
+            let href = url_href(vm.urls[uid.to_u64()])
+            return .Some(.Done(vm.alloc_str(href)))
+        }
+    }
+
+    // URLSearchParams.*
+    if name == "URLSearchParams.new" {
+        return .Some(.Done(vm.alloc_url_params([])))
+    }
+    if name == "URLSearchParams.parse" {
+        if args[0] is .Str(qs) {
+            return .Some(.Done(vm.alloc_url_params(parse_query_pairs(vm.get_str(qs)))))
+        }
+    }
+    if name == "URLSearchParams.get" {
+        if (args[0] is .UrlParams(pid)) && (args[1] is .Str(ks)) {
+            let key = vm.get_str(ks)
+            let pairs = vm.url_params[pid.to_u64()].pairs.clone()
+            for i in 0..pairs.len() {
+                if pairs[i].key == key {
+                    let sv = vm.alloc_str(pairs[i].val)
+                    return .Some(.Done(vm.make_some(sv)))
+                }
+            }
+            return .Some(.Done(vm.make_none()))
+        }
+    }
+    if name == "URLSearchParams.get_all" {
+        if (args[0] is .UrlParams(pid)) && (args[1] is .Str(ks)) {
+            let key = vm.get_str(ks)
+            let pairs = vm.url_params[pid.to_u64()].pairs.clone()
+            let vals: Vec<Value> = []
+            for i in 0..pairs.len() {
+                if pairs[i].key == key {
+                    vals.push(vm.alloc_str(pairs[i].val))
+                }
+            }
+            return .Some(.Done(vm.vec_to_list(vals)))
+        }
+    }
+    if name == "URLSearchParams.has" {
+        if (args[0] is .UrlParams(pid)) && (args[1] is .Str(ks)) {
+            let key = vm.get_str(ks)
+            let pairs = vm.url_params[pid.to_u64()].pairs
+            for i in 0..pairs.len() {
+                if pairs[i].key == key {
+                    return .Some(.Done(.Bool(true)))
+                }
+            }
+            return .Some(.Done(.Bool(false)))
+        }
+    }
+    if name == "URLSearchParams.set" {
+        if (args[0] is .UrlParams(pid)) && (args[1] is .Str(ks)) && (args[2] is .Str(vs)) {
+            let key = vm.get_str(ks)
+            let val = vm.get_str(vs)
+            let pairs = vm.url_params[pid.to_u64()].pairs.clone()
+            let next: Vec<UrlParamPair> = []
+            let replaced = false
+            for i in 0..pairs.len() {
+                if pairs[i].key == key {
+                    if !replaced {
+                        next.push(UrlParamPair { key: key.clone(), val: val.clone() })
+                        replaced = true
+                    }
+                } else {
+                    next.push(pairs[i].clone())
+                }
+            }
+            if !replaced {
+                next.push(UrlParamPair { key, val })
+            }
+            return .Some(.Done(vm.alloc_url_params(move next)))
+        }
+    }
+    if name == "URLSearchParams.append" {
+        if (args[0] is .UrlParams(pid)) && (args[1] is .Str(ks)) && (args[2] is .Str(vs)) {
+            let next = vm.url_params[pid.to_u64()].pairs.clone()
+            next.push(UrlParamPair { key: vm.get_str(ks), val: vm.get_str(vs) })
+            return .Some(.Done(vm.alloc_url_params(move next)))
+        }
+    }
+    if name == "URLSearchParams.delete" {
+        if (args[0] is .UrlParams(pid)) && (args[1] is .Str(ks)) {
+            let key = vm.get_str(ks)
+            let pairs = vm.url_params[pid.to_u64()].pairs.clone()
+            let next: Vec<UrlParamPair> = []
+            for i in 0..pairs.len() {
+                if pairs[i].key != key {
+                    next.push(pairs[i].clone())
+                }
+            }
+            return .Some(.Done(vm.alloc_url_params(move next)))
+        }
+    }
+    if name == "URLSearchParams.to_string" {
+        if args[0] is .UrlParams(pid) {
+            let s = format_query_pairs(vm.url_params[pid.to_u64()].pairs)
+            return .Some(.Done(vm.alloc_str(s)))
+        }
+    }
+
+    // Response.header
+    if name == "Response.header" {
+        if (args[0] is .Response(rid)) && (args[1] is .Str(hs)) {
+            let hname = vm.get_str(hs)
+            return match vm.responses[rid.to_u64()].headers.get_cloned(hname) {
+                .Some(hv) => {
+                    let sv = vm.alloc_str(hv)
+                    .Some(.Done(vm.make_some(sv)))
+                },
+                .None => .Some(.Done(vm.make_none())),
+            }
+        }
+    }
+
+    // html.*
+    if name == "html.text" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid)
+            let vid = vm.alloc_vnode(.Text(s))
+            return .Some(.Done(.VNode(vid)))
+        }
+    }
+    if name == "html.none" {
+        let vid = vm.alloc_vnode(.None)
+        return .Some(.Done(.VNode(vid)))
+    }
+    if name == "html.fragment" {
+        if args[0] is .List(lid) {
+            let items = vm.list_to_vec(lid)
+            let cids: Vec<u32> = []
+            for i in 0..items.len() {
+                vm.normalize_vnode_child_into(items[i], mut cids)
+            }
+            let vid = vm.alloc_vnode(.Fragment(cids))
+            return .Some(.Done(.VNode(vid)))
+        }
+    }
+    if name == "html.render_to_string" {
+        if args[0] is .VNode(vid) {
+            let html_s = vm.render_vnode_html(vid)
+            return .Some(.Done(vm.alloc_str(html_s)))
+        }
+    }
+
+    // json.*
+    if name == "json.parse" {
+        if args[0] is .Str(sid) {
+            let txt = vm.get_str(sid)
+            return match vm.parse_json_value(txt) {
+                .Some(jv) => .Some(.Done(vm.make_some(jv))),
+                .None => .Some(.Done(vm.make_none())),
+            }
+        }
+    }
+    if name == "json.stringify" {
+        let s = vm.stringify_json_value(args[0])
+        return .Some(.Done(vm.alloc_str(s)))
+    }
+
+    // uri.*
+    if name == "uri.encode_component" {
+        if args[0] is .Str(sid) {
+            return .Some(.Done(vm.alloc_str(encode_uri_component_str(vm.get_str(sid)))))
+        }
+    }
+    if name == "uri.decode_component" {
+        if args[0] is .Str(sid) {
+            return match decode_uri_component_str(vm.get_str(sid)) {
+                .Some(dec) => {
+                    let sv = vm.alloc_str(dec)
+                    .Some(.Done(vm.make_some(sv)))
+                },
+                .None => .Some(.Done(vm.make_none())),
+            }
+        }
+    }
+
+    // Deterministic Web mock constructors
+    if name == "FakeLocation.at" {
+        if args[0] is .Str(us) {
+            return .Some(.Done(vm.alloc_handler(.FakeLocation { current_url: vm.get_str(us) })))
+        }
+    }
+    if name == "FakeDom.new" {
+        return .Some(.Done(vm.alloc_handler(.FakeDom { title: "", mounted: Map.new<str, u32>() })))
+    }
+    if name == "FakeStorage.empty" {
+        return .Some(.Done(vm.alloc_handler(.FakeStorage { local_items: Map.new<str, str>(), session_items: Map.new<str, str>() })))
+    }
+    if name == "FakeStorage.from_map" {
+        if args[0] is .Map(mid) {
+            let items = Map.new<str, str>()
+            let entries = vm.maps[mid.to_u64()].entries.clone()
+            for i in 0..entries.len() {
+                if (entries[i].key is .Str(ks)) && (entries[i].val is .Str(vs)) {
+                    items.insert(vm.get_str(ks), vm.get_str(vs))
+                }
+            }
+            return .Some(.Done(vm.alloc_handler(.FakeStorage { local_items: items, session_items: Map.new<str, str>() })))
+        }
+    }
+    if name == "FakeHistory.new" {
+        return .Some(.Done(vm.alloc_handler(.FakeHistory { entries: ["/"], index: 0 })))
+    }
+    if name == "FakeNavigator.new" {
+        return .Some(.Done(vm.alloc_handler(.FakeNavigator { user_agent: "OxideTest/0.1", language: "en-US", on_line: true, clipboard: "" })))
+    }
+    if name == "FakeWindow.new" {
+        return .Some(.Done(vm.alloc_handler(.FakeWindow { width: 1280, height: 720 })))
+    }
+    if name == "FakeFetch.fixed" {
+        if (args[0] is .Int(st)) && (args[1] is .Str(bs)) {
+            return .Some(.Done(vm.alloc_handler(.FakeFetch { status: st, body: vm.get_str(bs) })))
+        }
+    }
+
+    // Common `.d.ts` Web operations supported natively in the Blood VM too
+    if name == "__dts_static:URL.canParse" {
+        if args.len() == 1 && (args[0] is .Str(sid)) {
+            return .Some(.Done(.Bool(parse_url_str(vm.get_str(sid)) is .Some(_))))
+        }
+        if args.len() == 2 && (args[0] is .Str(rs)) && (args[1] is .Str(bs)) {
+            return .Some(.Done(.Bool(parse_url_with_base(vm.get_str(rs), vm.get_str(bs)) is .Some(_))))
+        }
+    }
+    if name == "__dts_static:URL.parse" {
+        if args.len() == 1 && (args[0] is .Str(sid)) {
+            return vm.exec_web_builtin("URL.parse", args)
+        }
+        if args.len() == 2 {
+            return vm.exec_web_builtin("URL.parse_with_base", args)
+        }
+    }
+    if name == "__dts_method:toJSON" || name == "__dts_method:toString" {
+        if args.len() >= 1 {
+            if args[0] is .Url(uid) {
+                return .Some(.Done(vm.alloc_str(url_href(vm.urls[uid.to_u64()]))))
+            }
+            if args[0] is .UrlParams(pid) {
+                return .Some(.Done(vm.alloc_str(format_query_pairs(vm.url_params[pid.to_u64()].pairs))))
+            }
+        }
+    }
+    if name == "__dts_method:get" && args.len() == 2 && (args[0] is .UrlParams(_)) {
+        return vm.exec_web_builtin("URLSearchParams.get", args)
+    }
+    if name == "__dts_method:getAll" && args.len() == 2 && (args[0] is .UrlParams(_)) {
+        return vm.exec_web_builtin("URLSearchParams.get_all", args)
+    }
+    if name == "__dts_method:has" && args.len() == 2 && (args[0] is .UrlParams(_)) {
+        return vm.exec_web_builtin("URLSearchParams.has", args)
+    }
+    if name == "__dts_global:encodeURIComponent" && args.len() == 1 {
+        return vm.exec_web_builtin("uri.encode_component", args)
+    }
+    if name == "__dts_global:decodeURIComponent" && args.len() == 1 {
+        return vm.exec_web_builtin("uri.decode_component", args)
+    }
+    if name.starts_with("__npm_") || name.starts_with("__dts_") {
+        return .Some(.Trapped("External JS/npm binding '${name}' requires JS target ('oxide build')"))
+    }
+
+    .None
+}
+
+pub fn Vm.perform_web_mock(mut vm: Vm, hid: u64, effect_name: str, op_name: str, args: [Value]) -> StepOutcome {
+    let h = vm.handlers[hid].clone()
+    match h {
+        .FakeLocation { current_url } => {
+            let parsed = parse_url_str(current_url) ?? UrlObj {
+                protocol: "http:",
+                hostname: "localhost",
+                port: "",
+                pathname: "/",
+                params: [],
+                hash: "",
+            }
+            if op_name == "href" { return .Done(vm.alloc_str(url_href(parsed))) }
+            if op_name == "origin" { return .Done(vm.alloc_str(url_origin(parsed))) }
+            if op_name == "protocol" { return .Done(vm.alloc_str(parsed.protocol)) }
+            if op_name == "host" { return .Done(vm.alloc_str(url_host(parsed))) }
+            if op_name == "hostname" { return .Done(vm.alloc_str(parsed.hostname)) }
+            if op_name == "port" { return .Done(vm.alloc_str(parsed.port)) }
+            if op_name == "pathname" { return .Done(vm.alloc_str(parsed.pathname)) }
+            if op_name == "search" { return .Done(vm.alloc_str(url_search(parsed))) }
+            if op_name == "hash" { return .Done(vm.alloc_str(parsed.hash)) }
+            if op_name == "url" {
+                let uv = vm.alloc_url(move parsed)
+                return .Done(vm.make_some(uv))
+            }
+            if op_name == "search_param" {
+                if args[0] is .Str(ks) {
+                    let key = vm.get_str(ks)
+                    for i in 0..parsed.params.len() {
+                        if parsed.params[i].key == key {
+                            let sv = vm.alloc_str(parsed.params[i].val)
+                            return .Done(vm.make_some(sv))
+                        }
+                    }
+                    return .Done(vm.make_none())
+                }
+            }
+            if op_name == "assign" || op_name == "replace" {
+                if args[0] is .Str(us) {
+                    let next_raw = vm.get_str(us)
+                    let resolved = match parse_url_with_base(next_raw, current_url) {
+                        .Some(nu) => url_href(nu),
+                        .None => next_raw,
+                    }
+                    vm.handlers[hid] = .FakeLocation { current_url: resolved }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "reload" {
+                return .Done(.Nil)
+            }
+            .Trapped("Unsupported Location op '${op_name}'")
+        },
+        .FakeDom { title, mounted } => {
+            if op_name == "mount" {
+                if (args[0] is .Str(sel_id)) && (args[1] is .VNode(vid)) {
+                    let m_copy = mounted.clone()
+                    m_copy.insert(vm.get_str(sel_id), vid)
+                    vm.handlers[hid] = .FakeDom { title, mounted: m_copy }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "title" { return .Done(vm.alloc_str(title)) }
+            if op_name == "set_title" {
+                if args[0] is .Str(ts) {
+                    vm.handlers[hid] = .FakeDom { title: vm.get_str(ts), mounted }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "query_selector" || op_name == "get_element_by_id" {
+                return .Done(vm.make_none())
+            }
+            if op_name == "prevent_default" || op_name == "stop_propagation" || op_name == "focus"
+                || op_name == "set_text_content" || op_name == "set_attribute" || op_name == "set_value"
+            {
+                return .Done(.Nil)
+            }
+            if op_name == "text_content" || op_name == "value" {
+                return .Done(vm.alloc_str(""))
+            }
+            if op_name == "get_attribute" {
+                return .Done(vm.make_none())
+            }
+            .Trapped("Unsupported Dom op '${op_name}'")
+        },
+        .FakeStorage { local_items, session_items } => {
+            if op_name == "get" {
+                if args[0] is .Str(ks) {
+                    return match local_items.get_cloned(vm.get_str(ks)) {
+                        .Some(v) => .Done(vm.make_some(vm.alloc_str(v))),
+                        .None => .Done(vm.make_none()),
+                    }
+                }
+            }
+            if op_name == "set" {
+                if (args[0] is .Str(ks)) && (args[1] is .Str(vs)) {
+                    let next = local_items.clone()
+                    next.insert(vm.get_str(ks), vm.get_str(vs))
+                    vm.handlers[hid] = .FakeStorage { local_items: next, session_items }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "remove" {
+                if args[0] is .Str(ks) {
+                    let next = local_items.clone()
+                    let _ = next.remove(vm.get_str(ks))
+                    vm.handlers[hid] = .FakeStorage { local_items: next, session_items }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "clear" {
+                vm.handlers[hid] = .FakeStorage { local_items: Map.new<str, str>(), session_items }
+                return .Done(.Nil)
+            }
+            if op_name == "session_get" {
+                if args[0] is .Str(ks) {
+                    return match session_items.get_cloned(vm.get_str(ks)) {
+                        .Some(v) => .Done(vm.make_some(vm.alloc_str(v))),
+                        .None => .Done(vm.make_none()),
+                    }
+                }
+            }
+            if op_name == "session_set" {
+                if (args[0] is .Str(ks)) && (args[1] is .Str(vs)) {
+                    let next = session_items.clone()
+                    next.insert(vm.get_str(ks), vm.get_str(vs))
+                    vm.handlers[hid] = .FakeStorage { local_items, session_items: next }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "session_remove" {
+                if args[0] is .Str(ks) {
+                    let next = session_items.clone()
+                    let _ = next.remove(vm.get_str(ks))
+                    vm.handlers[hid] = .FakeStorage { local_items, session_items: next }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "session_clear" {
+                vm.handlers[hid] = .FakeStorage { local_items, session_items: Map.new<str, str>() }
+                return .Done(.Nil)
+            }
+            .Trapped("Unsupported Storage op '${op_name}'")
+        },
+        .FakeHistory { entries, index } => {
+            if op_name == "push_state" {
+                if args[0] is .Str(us) {
+                    let next = entries.clone()
+                    next.truncate(index + 1)
+                    next.push(vm.get_str(us))
+                    let new_idx = next.len() - 1
+                    vm.handlers[hid] = .FakeHistory { entries: next, index: new_idx }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "replace_state" {
+                if args[0] is .Str(us) {
+                    let next = entries.clone()
+                    if index < next.len() { next[index] = vm.get_str(us) }
+                    vm.handlers[hid] = .FakeHistory { entries: next, index }
+                    return .Done(.Nil)
+                }
+            }
+            if op_name == "back" {
+                let new_idx = if index > 0 { index - 1 } else { 0 }
+                vm.handlers[hid] = .FakeHistory { entries, index: new_idx }
+                return .Done(.Nil)
+            }
+            if op_name == "forward" {
+                let new_idx = if index + 1 < entries.len() { index + 1 } else { index }
+                vm.handlers[hid] = .FakeHistory { entries, index: new_idx }
+                return .Done(.Nil)
+            }
+            .Trapped("Unsupported History op '${op_name}'")
+        },
+        .FakeNavigator { user_agent, language, on_line, .. } => {
+            if op_name == "user_agent" { return .Done(vm.alloc_str(user_agent)) }
+            if op_name == "language" { return .Done(vm.alloc_str(language)) }
+            if op_name == "on_line" { return .Done(.Bool(on_line)) }
+            if op_name == "clipboard_write" {
+                if args[0] is .Str(cs) {
+                    vm.handlers[hid] = .FakeNavigator { user_agent, language, on_line, clipboard: vm.get_str(cs) }
+                    return .Done(.Nil)
+                }
+            }
+            .Trapped("Unsupported Navigator op '${op_name}'")
+        },
+        .FakeWindow { width, height } => {
+            if op_name == "inner_width" { return .Done(.Int(width)) }
+            if op_name == "inner_height" { return .Done(.Int(height)) }
+            if op_name == "scroll_to" || op_name == "alert" || op_name == "clear_timeout" {
+                return .Done(.Nil)
+            }
+            if op_name == "confirm" { return .Done(.Bool(true)) }
+            if op_name == "prompt" { return .Done(vm.make_none()) }
+            if op_name == "set_timeout" || op_name == "request_animation_frame" {
+                return .Done(.Int(1))
+            }
+            .Trapped("Unsupported Window op '${op_name}'")
+        },
+        .FakeFetch { status, body } => {
+            if op_name == "get" || op_name == "post_json" {
+                let url_s = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+                let rid = vm.responses.len().to_u32()
+                vm.responses.push(ResponseObj {
+                    status,
+                    status_text: if status == 200 { "OK" } else { "HTTP ${status}" },
+                    url: url_s,
+                    body,
+                    headers: Map.new<str, str>(),
+                })
+                return .Done(.Response(rid))
+            }
+            .Trapped("Unsupported Fetch op '${op_name}'")
+        },
+        _ => .Trapped("No mock implementation for '${effect_name}.${op_name}'"),
+    }
+}

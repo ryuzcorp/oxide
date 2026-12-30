@@ -1,0 +1,773 @@
+namespace oxide
+
+pub struct NeedsRow {
+    pub effects: Vec<str>,
+    pub row_var: Option<u32>,
+}
+
+pub fn NeedsRow.empty() -> NeedsRow {
+    NeedsRow { effects: [], row_var: .None }
+}
+
+pub struct FailsRow {
+    pub errors: Vec<Ty>,
+    pub row_var: Option<u32>,
+}
+
+pub fn FailsRow.empty() -> FailsRow {
+    FailsRow { errors: [], row_var: .None }
+}
+
+pub enum Ty {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Nil,
+    List(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
+    Named { type_key: str, display_name: str, args: Vec<Ty> },
+    Skolem(str),
+    Fn {
+        params: Vec<Ty>,
+        ret: Box<Ty>,
+        needs_row: NeedsRow,
+        fails_row: FailsRow,
+    },
+    Handler { effect_name: str },
+    Var(u32),
+    Error,
+}
+
+pub struct VariantDef {
+    pub name: str,
+    pub field_types: Vec<Ty>,
+    pub span: Span,
+}
+
+pub struct TypeDef {
+    pub key: str,
+    pub name: str,
+    pub mod_idx: Option<u32>,
+    pub is_pub: bool,
+    pub type_params: Vec<str>,
+    pub variants: Vec<VariantDef>,
+    pub alias_target: Option<Ty>,
+    pub is_refined: bool,
+    pub span: Span,
+}
+
+pub struct RefinementDef {
+    pub type_key: str,
+    pub type_name: str,
+    pub mod_idx: u32,
+    pub base_ty: Ty,
+    pub pred: Expr,
+}
+
+pub struct EffectOpSig {
+    pub name: str,
+    pub param_names: Vec<str>,
+    pub param_types: Vec<Ty>,
+    pub ret_ty: Ty,
+    pub fails_row: FailsRow,
+    pub span: Span,
+}
+
+pub struct EffectDef {
+    pub name: str,
+    pub mod_idx: Option<u32>,
+    pub is_pub: bool,
+    pub ops: Vec<EffectOpSig>,
+    pub span: Span,
+}
+
+pub struct FnScheme {
+    pub mod_idx: Option<u32>,
+    pub name: str,
+    pub is_pub: bool,
+    pub type_vars: Vec<str>,
+    pub needs_vars: Vec<str>,
+    pub fails_vars: Vec<str>,
+    pub param_names: Vec<str>,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub needs_row: NeedsRow,
+    pub fails_row: FailsRow,
+    pub span: Span,
+}
+
+pub enum ResolvedCall {
+    UserFn { mod_idx: u32, fn_name: str },
+    EffectOp { effect_name: str, op_name: str },
+    RefinementCheck { type_key: str },
+    BuiltinFn { name: str },
+    NpmFn { alias: str, js_name: str, wrap_nullable: bool, wrap_list: bool },
+    NpmNew { alias: str, class_js: str },
+    DtsStaticCall { global_js: str, js_method: str, is_new: bool, wrap_nullable: bool, wrap_list: bool },
+    DtsMethodCall { js_method: str, wrap_nullable: bool, wrap_list: bool },
+    ValueCall,
+}
+
+pub enum ResolvedIdent {
+    Local,
+    TopFn { mod_idx: u32, fn_name: str },
+    BuiltinFnVal { name: str },
+    BuiltinMock { name: str },
+    DtsGlobalVar { js_name: str },
+}
+
+@derive(Copy, std.Eq)
+pub enum JsxArgSource {
+    Attr(u32),
+    Children,
+    DefaultNone,
+    DefaultEmptyList,
+}
+
+pub enum ResolvedJsx {
+    ComponentCall {
+        target: ResolvedCall,
+        arg_sources: Vec<JsxArgSource>,
+    },
+    IntrinsicHtml {
+        tag: str,
+    },
+}
+
+pub enum ResolvedField {
+    WebProp { kind: str, prop: str },
+    DtsProp { js_prop: str, wrap_nullable: bool, wrap_list: bool },
+    NpmProp { alias: str, js_prop: str, wrap_nullable: bool, wrap_list: bool },
+}
+
+pub struct CheckedProgram {
+    pub sm: SourceMap,
+    pub modules: Vec<LoadedModule>,
+    pub root_idx: u32,
+    pub type_defs: Map<str, TypeDef>,
+    pub refinements: Map<str, RefinementDef>,
+    pub effect_defs: Map<str, EffectDef>,
+    pub call_resolutions: Map<u32, ResolvedCall>,
+    pub ident_resolutions: Map<u32, ResolvedIdent>,
+    pub jsx_resolutions: Map<u32, ResolvedJsx>,
+    pub field_resolutions: Map<u32, ResolvedField>,
+    pub pipe_prepend_first_arg: Map<u32, bool>,
+    pub propagate_is_result: Map<u32, bool>,
+    pub int_div_exprs: Map<u32, bool>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub struct InferTable {
+    pub ty_subst: Vec<Option<Ty>>,
+    pub needs_subst: Vec<Option<NeedsRow>>,
+    pub fails_subst: Vec<Option<FailsRow>>,
+}
+
+pub fn InferTable.new() -> InferTable {
+    InferTable {
+        ty_subst: [],
+        needs_subst: [],
+        fails_subst: [],
+    }
+}
+
+pub fn InferTable.fresh_ty_var(mut inf: InferTable) -> Ty {
+    let id = inf.ty_subst.len().to_u32()
+    inf.ty_subst.push(.None)
+    .Var(id)
+}
+
+pub fn InferTable.fresh_needs_var(mut inf: InferTable) -> u32 {
+    let id = inf.needs_subst.len().to_u32()
+    inf.needs_subst.push(.None)
+    id
+}
+
+pub fn InferTable.fresh_fails_var(mut inf: InferTable) -> u32 {
+    let id = inf.fails_subst.len().to_u32()
+    inf.fails_subst.push(.None)
+    id
+}
+
+pub fn push_unique_str(mut vec: Vec<str>, item: str) {
+    for i in 0..vec.len() {
+        if vec[i] == item {
+            return
+        }
+    }
+    vec.push(item.clone())
+}
+
+pub fn InferTable.resolve_needs(inf: InferTable, row: NeedsRow) -> NeedsRow {
+    let effects: Vec<str> = []
+    for i in 0..row.effects.len() {
+        push_unique_str(mut effects, row.effects[i])
+    }
+    let cur_var = row.row_var
+    let steps: u32 = 0
+    while (cur_var is .Some(_)) && steps < 64 {
+        let vid = cur_var ?? 0
+        let idx = vid.to_u64()
+        if idx < inf.needs_subst.len() {
+            if inf.needs_subst[idx] is .Some(bound) {
+                for j in 0..bound.effects.len() {
+                    push_unique_str(mut effects, bound.effects[j])
+                }
+                cur_var = bound.row_var
+                steps = steps + 1
+                continue
+            }
+        }
+        break
+    }
+    NeedsRow { effects, row_var: cur_var }
+}
+
+pub fn InferTable.resolve_fails(inf: InferTable, row: FailsRow) -> FailsRow {
+    let errors: Vec<Ty> = []
+    for i in 0..row.errors.len() {
+        let resolved_e = inf.resolve_ty(row.errors[i])
+        push_unique_ty(inf, mut errors, move resolved_e)
+    }
+    let cur_var = row.row_var
+    let steps: u32 = 0
+    while (cur_var is .Some(_)) && steps < 64 {
+        let vid = cur_var ?? 0
+        let idx = vid.to_u64()
+        if idx < inf.fails_subst.len() {
+            if inf.fails_subst[idx] is .Some(bound) {
+                for j in 0..bound.errors.len() {
+                    let resolved_e = inf.resolve_ty(bound.errors[j])
+                    push_unique_ty(inf, mut errors, move resolved_e)
+                }
+                cur_var = bound.row_var
+                steps = steps + 1
+                continue
+            }
+        }
+        break
+    }
+    FailsRow { errors, row_var: cur_var }
+}
+
+pub fn InferTable.resolve_ty(inf: InferTable, ty: Ty) -> Ty {
+    match ty {
+        .Int => .Int,
+        .Float => .Float,
+        .Bool => .Bool,
+        .Str => .Str,
+        .Nil => .Nil,
+        .Error => .Error,
+        .Skolem(s) => .Skolem(s.clone()),
+        .Handler { effect_name } => .Handler { effect_name: effect_name.clone() },
+        .List(elem) => .List(Box.new(inf.resolve_ty(elem.view()))),
+        .Map(k, v) => .Map(Box.new(inf.resolve_ty(k.view())), Box.new(inf.resolve_ty(v.view()))),
+        .Named { type_key, display_name, args } => {
+            let rargs: Vec<Ty> = []
+            for i in 0..args.len() {
+                rargs.push(inf.resolve_ty(args[i]))
+            }
+            .Named {
+                type_key: type_key.clone(),
+                display_name: display_name.clone(),
+                args: rargs,
+            }
+        },
+        .Fn { params, ret, needs_row, fails_row } => {
+            let rparams: Vec<Ty> = []
+            for i in 0..params.len() {
+                rparams.push(inf.resolve_ty(params[i]))
+            }
+            .Fn {
+                params: rparams,
+                ret: Box.new(inf.resolve_ty(ret.view())),
+                needs_row: inf.resolve_needs(needs_row),
+                fails_row: inf.resolve_fails(fails_row),
+            }
+        },
+        .Var(id) => {
+            let idx = id.to_u64()
+            if idx < inf.ty_subst.len() {
+                if inf.ty_subst[idx] is .Some(next_ty) {
+                    return inf.resolve_ty(next_ty)
+                }
+            }
+            .Var(id)
+        },
+    }
+}
+
+pub fn format_ty(inf: InferTable, ty: Ty) -> str {
+    let r = inf.resolve_ty(ty)
+    match r {
+        .Int => "Int",
+        .Float => "Float",
+        .Bool => "Bool",
+        .Str => "String",
+        .Nil => "Nil",
+        .Error => "<error>",
+        .Skolem(s) => s.clone(),
+        .Handler { effect_name } => "Handler(${effect_name})",
+        .Var(id) => "?t${id}",
+        .List(elem) => "List(${format_ty(inf, elem.view())})",
+        .Map(k, v) => "Map(${format_ty(inf, k.view())}, ${format_ty(inf, v.view())})",
+        .Named { display_name, args, .. } => {
+            if args.len() == 0 {
+                display_name.clone()
+            } else {
+                let out = "${display_name}("
+                for i in 0..args.len() {
+                    if i > 0 {
+                        out.push(", ")
+                    }
+                    out.push(format_ty(inf, args[i]))
+                }
+                out.push(")")
+                out
+            }
+        },
+        .Fn { params, ret, needs_row, fails_row } => {
+            let out = "fn("
+            for i in 0..params.len() {
+                if i > 0 {
+                    out.push(", ")
+                }
+                out.push(format_ty(inf, params[i]))
+            }
+            out.push(") -> ")
+            out.push(format_ty(inf, ret.view()))
+            if needs_row.effects.len() > 0 {
+                out.push(" needs { ")
+                for i in 0..needs_row.effects.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(needs_row.effects[i])
+                }
+                out.push(" }")
+            }
+            if fails_row.errors.len() > 0 {
+                out.push(" fails { ")
+                for i in 0..fails_row.errors.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(format_ty(inf, fails_row.errors[i]))
+                }
+                out.push(" }")
+            }
+            out
+        },
+    }
+}
+
+pub fn push_unique_ty(inf: InferTable, mut vec: Vec<Ty>, move item: Ty) {
+    let key = format_ty(inf, item)
+    for i in 0..vec.len() {
+        if format_ty(inf, vec[i]) == key {
+            return
+        }
+    }
+    vec.push(move item)
+}
+
+priv fn occurs_in(inf: InferTable, var_id: u32, ty: Ty) -> bool {
+    let r = inf.resolve_ty(ty)
+    match r {
+        .Var(id) => id == var_id,
+        .List(elem) => occurs_in(inf, var_id, elem.view()),
+        .Map(k, v) => occurs_in(inf, var_id, k.view()) || occurs_in(inf, var_id, v.view()),
+        .Named { args, .. } => {
+            for i in 0..args.len() {
+                if occurs_in(inf, var_id, args[i]) {
+                    return true
+                }
+            }
+            false
+        },
+        .Fn { params, ret, .. } => {
+            for i in 0..params.len() {
+                if occurs_in(inf, var_id, params[i]) {
+                    return true
+                }
+            }
+            occurs_in(inf, var_id, ret.view())
+        },
+        _ => false,
+    }
+}
+
+pub fn unify_needs(mut inf: InferTable, a: NeedsRow, b: NeedsRow) -> bool {
+    let ra = inf.resolve_needs(a)
+    let rb = inf.resolve_needs(b)
+
+    if ra.row_var is .Some(va) {
+        if (rb.row_var is .Some(vb)) && va == vb {
+            // Ensure concrete items match or merge
+            for i in 0..ra.effects.len() {
+                let found = false
+                for j in 0..rb.effects.len() {
+                    if ra.effects[i] == rb.effects[j] { found = true }
+                }
+                if !found { return false }
+            }
+            return ra.effects.len() == rb.effects.len()
+        }
+        if ra.effects.len() == 0 {
+            inf.needs_subst[va.to_u64()] = .Some(rb)
+            return true
+        }
+    }
+    if rb.row_var is .Some(vb) {
+        if rb.effects.len() == 0 {
+            inf.needs_subst[vb.to_u64()] = .Some(ra)
+            return true
+        }
+    }
+
+    if ra.effects.len() != rb.effects.len() || (ra.row_var is .Some(_)) || (rb.row_var is .Some(_)) {
+        return false
+    }
+    for i in 0..ra.effects.len() {
+        let found = false
+        for j in 0..rb.effects.len() {
+            if ra.effects[i] == rb.effects[j] {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+pub fn unify_fails(mut inf: InferTable, a: FailsRow, b: FailsRow) -> bool {
+    let ra = inf.resolve_fails(a)
+    let rb = inf.resolve_fails(b)
+
+    if ra.row_var is .Some(va) {
+        if (rb.row_var is .Some(vb)) && va == vb {
+            return ra.errors.len() == rb.errors.len()
+        }
+        if ra.errors.len() == 0 {
+            inf.fails_subst[va.to_u64()] = .Some(rb)
+            return true
+        }
+    }
+    if rb.row_var is .Some(vb) {
+        if rb.errors.len() == 0 {
+            inf.fails_subst[vb.to_u64()] = .Some(ra)
+            return true
+        }
+    }
+
+    if ra.errors.len() != rb.errors.len() || (ra.row_var is .Some(_)) || (rb.row_var is .Some(_)) {
+        return false
+    }
+    if ra.errors.len() == 1 && rb.errors.len() == 1 {
+        return unify_ty(mut inf, ra.errors[0], rb.errors[0])
+    }
+    for i in 0..ra.errors.len() {
+        let ka = format_ty(inf, ra.errors[i])
+        let found = false
+        for j in 0..rb.errors.len() {
+            if format_ty(inf, rb.errors[j]) == ka {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+pub fn unify_ty(mut inf: InferTable, a: Ty, b: Ty) -> bool {
+    let ra = inf.resolve_ty(a)
+    let rb = inf.resolve_ty(b)
+
+    if (ra is .Error) || (rb is .Error) {
+        return true
+    }
+
+    if ra is .Var(va) {
+        if rb is .Var(vb) {
+            if va == vb {
+                return true
+            }
+        }
+        if occurs_in(inf, va, rb) {
+            return false
+        }
+        inf.ty_subst[va.to_u64()] = .Some(rb)
+        return true
+    }
+
+    if rb is .Var(vb) {
+        if occurs_in(inf, vb, ra) {
+            return false
+        }
+        inf.ty_subst[vb.to_u64()] = .Some(ra)
+        return true
+    }
+
+    match ra {
+        .Int => rb is .Int,
+        .Float => rb is .Float,
+        .Bool => rb is .Bool,
+        .Str => rb is .Str,
+        .Nil => rb is .Nil,
+        .Skolem(sa) => match rb {
+            .Skolem(sb) => sa == sb,
+            _ => false,
+        },
+        .Handler { effect_name: ea } => match rb {
+            .Handler { effect_name: eb } => ea == eb,
+            _ => false,
+        },
+        .List(ea) => match rb {
+            .List(eb) => unify_ty(mut inf, ea.view(), eb.view()),
+            _ => false,
+        },
+        .Map(ka, va) => match rb {
+            .Map(kb, vb) => unify_ty(mut inf, ka.view(), kb.view()) && unify_ty(mut inf, va.view(), vb.view()),
+            _ => false,
+        },
+        .Named { type_key: ka, args: aa, .. } => match rb {
+            .Named { type_key: kb, args: ab, .. } => {
+                if ka != kb || aa.len() != ab.len() {
+                    return false
+                }
+                for i in 0..aa.len() {
+                    if !unify_ty(mut inf, aa[i], ab[i]) {
+                        return false
+                    }
+                }
+                true
+            },
+            _ => false,
+        },
+        .Fn { params: pa, ret: reta, needs_row: na, fails_row: fa } => match rb {
+            .Fn { params: pb, ret: retb, needs_row: nb, fails_row: fb } => {
+                if pa.len() != pb.len() {
+                    return false
+                }
+                for i in 0..pa.len() {
+                    if !unify_ty(mut inf, pa[i], pb[i]) {
+                        return false
+                    }
+                }
+                if !unify_ty(mut inf, reta.view(), retb.view()) {
+                    return false
+                }
+                // Allow a pure/infallible callback `fn(a) -> b` to unify with a polymorphic or wider function parameter
+                unify_needs(mut inf, na, nb) && unify_fails(mut inf, fa, fb)
+            },
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn is_equatable_ty(inf: InferTable, type_defs: Map<str, TypeDef>, ty: Ty) -> bool {
+    let r = inf.resolve_ty(ty)
+    match r {
+        .Fn { .. } => false,
+        .Handler { .. } => false,
+        .List(elem) => is_equatable_ty(inf, type_defs, elem.view()),
+        .Map(k, v) => is_equatable_ty(inf, type_defs, k.view()) && is_equatable_ty(inf, type_defs, v.view()),
+        .Named { type_key, args, .. } => {
+            for i in 0..args.len() {
+                if !is_equatable_ty(inf, type_defs, args[i]) {
+                    return false
+                }
+            }
+            if type_defs.get_view(type_key) is .Some(td) {
+                if td.alias_target is .Some(base) {
+                    return is_equatable_ty(inf, type_defs, base)
+                }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+/// Compile-time constant evaluator for `where` refinement predicates on literal values.
+@derive(Copy)
+pub enum ConstVal {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Nil,
+}
+
+pub enum ConstEvalVal {
+    Prim(ConstVal),
+    Str(str),
+}
+
+pub fn extract_literal_const(expr: Expr) -> Option<ConstEvalVal> {
+    match expr.kind {
+        .Int { value, .. } => .Some(.Prim(.Int(value))),
+        .Float { value, .. } => .Some(.Prim(.Float(value))),
+        .Bool(b) => .Some(.Prim(.Bool(b))),
+        .Nil => .Some(.Prim(.Nil)),
+        .Str { parts, .. } => {
+            if parts.len() == 0 {
+                .Some(.Str(""))
+            } else if parts.len() == 1 {
+                match parts[0] {
+                    .Lit(s) => .Some(.Str(s.clone())),
+                    .Interp(_) => .None,
+                }
+            } else {
+                .None
+            }
+        },
+        .Paren(inner) => extract_literal_const(inner.view()),
+        _ => .None,
+    }
+}
+
+pub fn eval_refinement_const(pred: Expr, self_val: ConstEvalVal) -> Option<bool> {
+    match eval_const_expr(pred, self_val) {
+        .Some(.Prim(.Bool(b))) => .Some(b),
+        _ => .None,
+    }
+}
+
+priv fn eval_const_expr(expr: Expr, self_val: ConstEvalVal) -> Option<ConstEvalVal> {
+    match expr.kind {
+        .Int { value, .. } => .Some(.Prim(.Int(value))),
+        .Float { value, .. } => .Some(.Prim(.Float(value))),
+        .Bool(b) => .Some(.Prim(.Bool(b))),
+        .Nil => .Some(.Prim(.Nil)),
+        .Str { parts, .. } => {
+            if parts.len() == 0 {
+                .Some(.Str(""))
+            } else if parts.len() == 1 {
+                match parts[0] {
+                    .Lit(s) => .Some(.Str(s.clone())),
+                    .Interp(_) => .None,
+                }
+            } else {
+                .None
+            }
+        },
+        .Ident(name) => {
+            if name == "self" {
+                match self_val {
+                    .Prim(cv) => .Some(.Prim(cv)),
+                    .Str(s) => .Some(.Str(s.clone())),
+                }
+            } else {
+                .None
+            }
+        },
+        .Paren(inner) => eval_const_expr(inner.view(), self_val),
+        .Unary { op, expr: inner } => {
+            let v = eval_const_expr(inner.view(), self_val)?
+            match op {
+                .Not => match v {
+                    .Prim(.Bool(b)) => .Some(.Prim(.Bool(!b))),
+                    _ => .None,
+                },
+                .Neg => match v {
+                    .Prim(.Int(n)) => .Some(.Prim(.Int(-n))),
+                    .Prim(.Float(f)) => .Some(.Prim(.Float(-f))),
+                    _ => .None,
+                },
+                _ => .None,
+            }
+        },
+        .Call { callee, args } => {
+            if callee.view().kind is .Field { target, name, .. } {
+                if (target.view().kind is .Ident(mname)) && mname == "string" && name == "len" && args.len() == 1 {
+                    if eval_const_expr(args[0], self_val) is .Some(.Str(s)) {
+                        let count: i64 = 0
+                        for _ in s.chars() {
+                            count = count + 1
+                        }
+                        return .Some(.Prim(.Int(count)))
+                    }
+                }
+            }
+            .None
+        },
+        .Binary { op, left, right } => {
+            if op == .And {
+                if eval_const_expr(left.view(), self_val) is .Some(.Prim(.Bool(lb))) {
+                    if !lb {
+                        return .Some(.Prim(.Bool(false)))
+                    }
+                    return eval_const_expr(right.view(), self_val)
+                }
+                return .None
+            }
+            if op == .Or {
+                if eval_const_expr(left.view(), self_val) is .Some(.Prim(.Bool(lb))) {
+                    if lb {
+                        return .Some(.Prim(.Bool(true)))
+                    }
+                    return eval_const_expr(right.view(), self_val)
+                }
+                return .None
+            }
+            let lv = eval_const_expr(left.view(), self_val)?
+            let rv = eval_const_expr(right.view(), self_val)?
+            match lv {
+                .Prim(.Int(a)) => match rv {
+                    .Prim(.Int(b)) => match op {
+                        .Add => .Some(.Prim(.Int(a + b))),
+                        .Sub => .Some(.Prim(.Int(a - b))),
+                        .Mul => .Some(.Prim(.Int(a * b))),
+                        .Div => .Some(.Prim(.Int(if b == 0 { 0 } else { a / b }))),
+                        .Mod => .Some(.Prim(.Int(if b == 0 { 0 } else { a % b }))),
+                        .Eq => .Some(.Prim(.Bool(a == b))),
+                        .Neq => .Some(.Prim(.Bool(a != b))),
+                        .Lt => .Some(.Prim(.Bool(a < b))),
+                        .Lte => .Some(.Prim(.Bool(a <= b))),
+                        .Gt => .Some(.Prim(.Bool(a > b))),
+                        .Gte => .Some(.Prim(.Bool(a >= b))),
+                        _ => .None,
+                    },
+                    _ => .None,
+                },
+                .Prim(.Float(a)) => match rv {
+                    .Prim(.Float(b)) => match op {
+                        .Add => .Some(.Prim(.Float(a + b))),
+                        .Sub => .Some(.Prim(.Float(a - b))),
+                        .Mul => .Some(.Prim(.Float(a * b))),
+                        .Div => .Some(.Prim(.Float(a / b))),
+                        .Eq => .Some(.Prim(.Bool(a == b))),
+                        .Neq => .Some(.Prim(.Bool(a != b))),
+                        .Lt => .Some(.Prim(.Bool(a < b))),
+                        .Lte => .Some(.Prim(.Bool(a <= b))),
+                        .Gt => .Some(.Prim(.Bool(a > b))),
+                        .Gte => .Some(.Prim(.Bool(a >= b))),
+                        _ => .None,
+                    },
+                    _ => .None,
+                },
+                .Prim(.Bool(a)) => match rv {
+                    .Prim(.Bool(b)) => match op {
+                        .Eq => .Some(.Prim(.Bool(a == b))),
+                        .Neq => .Some(.Prim(.Bool(a != b))),
+                        _ => .None,
+                    },
+                    _ => .None,
+                },
+                .Str(a) => match rv {
+                    .Str(b) => match op {
+                        .Add => .Some(.Str("${a}${b}")),
+                        .Eq => .Some(.Prim(.Bool(a == b))),
+                        .Neq => .Some(.Prim(.Bool(a != b))),
+                        _ => .None,
+                    },
+                    _ => .None,
+                },
+                _ => .None,
+            }
+        },
+        _ => .None,
+    }
+}

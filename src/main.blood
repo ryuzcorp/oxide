@@ -1,0 +1,518 @@
+namespace oxide
+
+priv const OXIDE_VERSION: str = "0.1.0"
+
+priv fn print_out(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(s)? } catch { _ => {} }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    print_out(
+        "Oxide v${OXIDE_VERSION} — explicit, unambiguous scripting language (oxide.build)\n\n"
+    )
+    print_out("Usage:\n")
+    print_out("  oxide run <file.ox> [args...]                  Compile to bytecode and execute main()\n")
+    print_out("  oxide build <path> [-o <out>] [--target js]    Transpile .ox to browser/Node ES module .js\n")
+    print_out("  oxide js <path> [-o <out>] [--stdout] [--lib]  Transpile .ox to browser/Node ES module .js\n")
+    print_out("  oxide check [--json] <path>                    Type, effect, exhaustiveness, and refinement check\n")
+    print_out("  oxide fmt [--check] <path>                     Format .ox files into canonical style\n")
+    print_out("  oxide test <path>                              Execute top-level test blocks\n")
+    print_out("  oxide --version                                Print version\n")
+}
+
+priv fn collect_ox_files_rec(path: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    match st.kind {
+        .File => {
+            out.push(path.clone())
+        },
+        .Dir => {
+            let entries = std.sys.Fs.list(path)?
+            let names: Vec<str> = []
+            for i in 0..entries.len() {
+                names.push(entries[i].name.clone())
+            }
+            names.sort()
+            for i in 0..names.len() {
+                let child = std.path.join(path, names[i])
+                let cst = std.sys.Fs.stat(child)?
+                match cst.kind {
+                    .Dir => {
+                        if !names[i].starts_with(".") {
+                            collect_ox_files_rec(child, mut out)?
+                        }
+                    },
+                    .File => {
+                        if names[i].ends_with(".ox") {
+                            out.push(child)
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn collect_ox_files(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    try {
+        collect_ox_files_rec(path, mut files)?
+        .Ok(files)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("Cannot access '${path}': ${kind}"),
+    }
+}
+
+priv fn validate_main_entry(checked: CheckedProgram, file: str) -> Option<Diagnostic> {
+    let ridx = checked.root_idx.to_u64()
+    if ridx >= checked.modules.len() {
+        return .Some(make_file_error(
+            file,
+            "E0501",
+            "No module loaded from '${file}'",
+            "Verify '${file}' exists and is valid Oxide source",
+        ))
+    }
+    let lm = checked.modules[ridx]
+    for i in 0..lm.module.items.len() {
+        if lm.module.items[i] is .Fn(fd) {
+            if fd.name == "main" {
+                if !fd.is_pub {
+                    return .Some(make_error(
+                        checked.sm,
+                        "E0501",
+                        fd.span,
+                        "Entry point 'main' must be declared 'pub fn main() -> Nil'",
+                        "Add 'pub' before 'fn main() -> Nil'",
+                    ))
+                }
+                if fd.params.len() != 0 {
+                    return .Some(make_error(
+                        checked.sm,
+                        "E0501",
+                        fd.span,
+                        "Entry point 'main' cannot take parameters",
+                        "Use 'pub fn main() -> Nil' and read CLI arguments via 'Env.args()'",
+                    ))
+                }
+                return .None
+            }
+        }
+    }
+    .Some(make_file_error(
+        file,
+        "E0501",
+        "Executable module '${file}' is missing 'pub fn main() -> Nil'",
+        "Add 'pub fn main() -> Nil { ... }' to '${file}'",
+    ))
+}
+
+priv fn cmd_run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("oxide run: missing <file.ox> argument")
+        return 1
+    }
+    let file = args[0].clone()
+    let script_args: Vec<str> = []
+    for i in 1..args.len() {
+        if i == 1 && args[i] == "--" {
+            continue
+        }
+        script_args.push(args[i].clone())
+    }
+
+    let loaded = load_program_from_disk(file)
+    let checked = check_program(move loaded)
+    if checked.diagnostics.len() > 0 {
+        std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+        return 1
+    }
+
+    if validate_main_entry(checked, file) is .Some(entry_err) {
+        std.sys.Stdio.eprintln(format_diagnostics_human([move entry_err], checked.sm))
+        return 1
+    }
+
+    let bytecode = compile_program(checked)
+    let .Some(main_id) = bytecode.main_fn_id else {
+        std.sys.Stdio.eprintln("oxide run: missing main function in '${file}'")
+        return 1
+    }
+
+    let vm = Vm.new(move bytecode, move script_args, false)
+    match vm.run_function(main_id) {
+        .Ok(_) => 0,
+        .Failed(err) => {
+            std.sys.Stdio.eprintln("oxide runtime failure: ${err}")
+            1
+        },
+        .Trapped(msg) => {
+            std.sys.Stdio.eprintln("oxide runtime error: ${msg}")
+            1
+        },
+    }
+}
+
+priv fn cmd_check(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let as_json = false
+    let paths: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i] == "--json" {
+            as_json = true
+        } else {
+            paths.push(args[i].clone())
+        }
+    }
+    if paths.len() == 0 {
+        if as_json {
+            let d = make_file_error("<cli>", "E0500", "Missing <path> argument for 'oxide check'", "Run 'oxide check <file.ox|dir>'")
+            print_out(format_diagnostics_json([move d]))
+            print_out("\n")
+        } else {
+            std.sys.Stdio.eprintln("oxide check: missing <path> argument")
+        }
+        return 1
+    }
+
+    let all_files: Vec<str> = []
+    let all_diags: Vec<Diagnostic> = []
+    let merged_sm = SourceMap.new()
+
+    for i in 0..paths.len() {
+        match collect_ox_files(paths[i]) {
+            .Ok(fs) => {
+                for j in 0..fs.len() {
+                    all_files.push(fs[j].clone())
+                }
+            },
+            .Err(msg) => {
+                all_diags.push(make_file_error(paths[i], "E0202", msg, "Verify that '${paths[i]}' exists"))
+            },
+        }
+    }
+
+    for i in 0..all_files.len() {
+        let loaded = load_program_from_disk(all_files[i])
+        let checked = check_program(move loaded)
+        for fi in 0..checked.sm.files.len() {
+            let _ = merged_sm.add_file(checked.sm.files[fi], checked.sm.contents[fi])
+        }
+        for d in move checked.diagnostics {
+            all_diags.push(move d)
+        }
+    }
+
+    if as_json {
+        print_out(format_diagnostics_json(all_diags))
+        print_out("\n")
+        return if all_diags.len() == 0 { 0 } else { 1 }
+    }
+
+    if all_diags.len() > 0 {
+        std.sys.Stdio.eprintln(format_diagnostics_human(all_diags, merged_sm))
+        return 1
+    }
+    print_out("ok: checked ${all_files.len()} file(s)\n")
+    0
+}
+
+priv fn cmd_fmt(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let check_only = false
+    let paths: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i] == "--check" {
+            check_only = true
+        } else {
+            paths.push(args[i].clone())
+        }
+    }
+    if paths.len() == 0 {
+        std.sys.Stdio.eprintln("oxide fmt: missing <path> argument")
+        return 1
+    }
+
+    let all_files: Vec<str> = []
+    for i in 0..paths.len() {
+        match collect_ox_files(paths[i]) {
+            .Ok(fs) => {
+                for j in 0..fs.len() { all_files.push(fs[j].clone()) }
+            },
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("oxide fmt: ${msg}")
+                return 1
+            },
+        }
+    }
+
+    let unformatted: u64 = 0
+    let changed: u64 = 0
+    for i in 0..all_files.len() {
+        let path = all_files[i]
+        let src_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(path)?)
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("oxide fmt: failed to read '${path}'")
+                .None
+            },
+        }
+        let .Some(src) = src_opt else { return 1 }
+
+        match format_source(path, src) {
+            .Err(diags) => {
+                let sm = SourceMap.new()
+                let _ = sm.add_file(path, src)
+                std.sys.Stdio.eprintln(format_diagnostics_human(diags, sm))
+                return 1
+            },
+            .Ok(formatted) => {
+                if formatted != src {
+                    if check_only {
+                        std.sys.Stdio.eprintln("would reformat: ${path}")
+                        unformatted = unformatted + 1
+                    } else {
+                        let write_ok = try {
+                            std.sys.write_text(path, formatted)?
+                            true
+                        } catch {
+                            std.sys.IoError { kind, .. } => {
+                                std.sys.Stdio.eprintln("oxide fmt: failed to write '${path}': ${kind}")
+                                false
+                            },
+                        }
+                        if !write_ok { return 1 }
+                        changed = changed + 1
+                    }
+                }
+            },
+        }
+    }
+
+    if check_only {
+        if unformatted > 0 {
+            return 1
+        }
+        print_out("ok: ${all_files.len()} file(s) formatted\n")
+        return 0
+    }
+    print_out("formatted ${changed} of ${all_files.len()} file(s)\n")
+    0
+}
+
+priv fn cmd_test(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("oxide test: missing <path> argument")
+        return 1
+    }
+
+    let all_files: Vec<str> = []
+    for i in 0..args.len() {
+        match collect_ox_files(args[i]) {
+            .Ok(fs) => {
+                for j in 0..fs.len() { all_files.push(fs[j].clone()) }
+            },
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("oxide test: ${msg}")
+                return 1
+            },
+        }
+    }
+
+    let passed: u64 = 0
+    let failed: u64 = 0
+
+    for i in 0..all_files.len() {
+        let path = all_files[i]
+        let loaded = load_program_from_disk(path)
+        let checked = check_program(move loaded)
+        if checked.diagnostics.len() > 0 {
+            std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+            failed = failed + 1
+            continue
+        }
+        let bytecode = compile_program(checked)
+        let tests = bytecode.tests.clone()
+        for ti in 0..tests.len() {
+            let t = tests[ti]
+            let vm = Vm.new(bytecode.clone(), [], true)
+            match vm.run_function(t.fn_id) {
+                .Ok(_) => {
+                    print_out("  PASS  ${t.file}: ${t.name}\n")
+                    passed = passed + 1
+                },
+                .Failed(err) => {
+                    std.sys.Stdio.eprintln("  FAIL  ${t.file}:${t.line}: ${t.name} — uncaught failure: ${err}")
+                    failed = failed + 1
+                },
+                .Trapped(msg) => {
+                    std.sys.Stdio.eprintln("  FAIL  ${t.file}:${t.line}: ${t.name} — ${msg}")
+                    failed = failed + 1
+                },
+            }
+        }
+    }
+
+    print_out("\n${passed} passed, ${failed} failed\n")
+    if failed > 0 { 1 } else { 0 }
+}
+
+priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let out_opt: Option<str> = .None
+    let to_stdout = false
+    let is_lib = false
+    let paths: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-o" || a == "--out" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("oxide build: missing argument after '${a}'")
+                return 1
+            }
+            out_opt = .Some(args[i + 1].clone())
+            i = i + 2
+            continue
+        }
+        if a == "--target" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("oxide build: missing argument after '--target'")
+                return 1
+            }
+            let tgt = args[i + 1]
+            if tgt != "js" && tgt != "javascript" && tgt != "browser" && tgt != "web" && tgt != "esm" {
+                std.sys.Stdio.eprintln("oxide build: unsupported target '${tgt}' (supported: 'js', 'browser', 'web', 'esm')")
+                return 1
+            }
+            i = i + 2
+            continue
+        }
+        if a == "--js" || a == "--esm" || a == "--browser" || a == "--web" {
+            i = i + 1
+            continue
+        }
+        if a == "--lib" || a == "--no-autorun" {
+            is_lib = true
+            i = i + 1
+            continue
+        }
+        if a == "--stdout" {
+            to_stdout = true
+            i = i + 1
+            continue
+        }
+        paths.push(a.clone())
+        i = i + 1
+    }
+
+    if paths.len() == 0 {
+        std.sys.Stdio.eprintln("oxide build: missing <file.ox|dir> argument")
+        return 1
+    }
+
+    let entry_files: Vec<str> = []
+    for pi in 0..paths.len() {
+        match collect_ox_files(paths[pi]) {
+            .Ok(fs) => {
+                for fi in 0..fs.len() { entry_files.push(fs[fi].clone()) }
+            },
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("oxide build: ${msg}")
+                return 1
+            },
+        }
+    }
+
+    let written_set = Map.new<str, bool>()
+    let written_count: u64 = 0
+    for ei in 0..entry_files.len() {
+        let loaded = load_program_from_disk(entry_files[ei])
+        let checked = check_program(move loaded)
+        if checked.diagnostics.len() > 0 {
+            std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+            return 1
+        }
+        let autorun = !is_lib && entry_files.len() == 1
+        let js_mods = transpile_program_js(checked, out_opt.clone(), autorun)
+        for mi in 0..js_mods.len() {
+            let jm = js_mods[mi]
+            if to_stdout {
+                if mi == js_mods.len() - 1 {
+                    print_out(jm.code)
+                }
+                continue
+            }
+            if written_set.contains(jm.js_path) && mi + 1 < js_mods.len() {
+                continue
+            }
+            let pdir_opt: Option<str> = try { .Some(std.path.parent(jm.js_path)?) } catch { _ => .None }
+            if pdir_opt is .Some(pdir) {
+                if !pdir.is_empty() && pdir != "." {
+                    let _ = try { std.sys.Fs.make_dir_all(pdir)? } catch { _ => {} }
+                }
+            }
+            let ok = try {
+                std.sys.write_text(jm.js_path, jm.code)?
+                true
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    std.sys.Stdio.eprintln("oxide build: failed to write '${jm.js_path}': ${kind}")
+                    false
+                },
+            }
+            if !ok { return 1 }
+            written_set.insert(jm.js_path.clone(), true)
+            written_count = written_count + 1
+            print_out("  wrote ${jm.js_path}\n")
+        }
+    }
+
+    if !to_stdout {
+        print_out("ok: transpiled ${written_count} ES module(s)\n")
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            print_usage()
+            return 0
+        }
+        let sub = args[0]
+        if sub == "-h" || sub == "--help" || sub == "help" {
+            print_usage()
+            return 0
+        }
+        if sub == "-V" || sub == "--version" || sub == "version" {
+            print_out("oxide ${OXIDE_VERSION}\n")
+            return 0
+        }
+
+        let rest: Vec<str> = []
+        for i in 1..args.len() {
+            rest.push(args[i].clone())
+        }
+
+        if sub == "run" {
+            return cmd_run(rest)
+        }
+        if sub == "build" || sub == "js" || sub == "transpile" {
+            return cmd_build_js(rest)
+        }
+        if sub == "check" {
+            return cmd_check(rest)
+        }
+        if sub == "fmt" {
+            return cmd_fmt(rest)
+        }
+        if sub == "test" {
+            return cmd_test(rest)
+        }
+
+        std.sys.Stdio.eprintln("oxide: unknown command '${sub}' (run 'oxide --help')")
+        1
+    }
+}

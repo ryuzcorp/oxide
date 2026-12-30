@@ -1,0 +1,2183 @@
+namespace oxide
+
+@derive(Copy, std.Eq)
+pub enum Value {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(u32),
+    List(u32),        // 0 = empty list [], n > 0 = cons_cells[n - 1]
+    Variant(u32),
+    Closure(u32),
+    Handler(u32),
+    Map(u32),
+    FnRef(u32),
+    BuiltinFn(u32),   // index into vm.builtin_names
+    VNode(u32),
+    Url(u32),
+    UrlParams(u32),
+    Response(u32),
+    DomElement(u32),
+    DomEvent(u32),
+}
+
+@derive(Copy)
+pub struct ConsCell {
+    pub head: Value,
+    pub tail: u32,
+}
+
+pub struct VariantObj {
+    pub tag_id: u32,
+    pub fields: Vec<Value>,
+}
+
+pub struct ClosureObj {
+    pub fn_id: u32,
+    pub captures: Vec<Value>,
+}
+
+@derive(Copy)
+pub struct MapEntry {
+    pub key: Value,
+    pub val: Value,
+}
+
+pub struct MapObj {
+    pub entries: Vec<MapEntry>,
+}
+
+pub enum HandlerObj {
+    User {
+        ops: Map<str, Value>,
+    },
+    FakeEnv {
+        vars: Map<str, str>,
+        args: Vec<str>,
+    },
+    BufferConsole {
+        output: Vec<str>,
+        inputs: Vec<str>,
+        read_pos: u64,
+    },
+    FakeClock {
+        now_ms: i64,
+    },
+    MemFs {
+        files: Map<str, str>,
+    },
+    FakeHttp {
+        default_body: Option<str>,
+        routes: Map<str, str>,
+    },
+    FakeLocation {
+        current_url: str,
+    },
+    FakeDom {
+        title: str,
+        mounted: Map<str, u32>,
+    },
+    FakeStorage {
+        local_items: Map<str, str>,
+        session_items: Map<str, str>,
+    },
+    FakeHistory {
+        entries: Vec<str>,
+        index: u64,
+    },
+    FakeNavigator {
+        user_agent: str,
+        language: str,
+        on_line: bool,
+        clipboard: str,
+    },
+    FakeWindow {
+        width: i64,
+        height: i64,
+    },
+    FakeFetch {
+        status: i64,
+        body: str,
+    },
+}
+
+priv struct CallFrame {
+    fn_id: u32,
+    closure_id: Option<u32>,
+    ip: u64,
+    base: u64,
+    local_end: u64,
+}
+
+@derive(Copy)
+priv struct TryFrame {
+    frame_depth: u64,
+    stack_len: u64,
+    provider_depth: u64,
+    catch_ip: u64,
+}
+
+priv struct ProviderEntry {
+    effect_name: str,
+    handler_id: u32,
+}
+
+pub enum VmOutcome {
+    Ok(Value),
+    Failed(str),
+    Trapped(str),
+}
+
+pub enum StepOutcome {
+    Continue,
+    Done(Value),
+    Failed(Value),
+    Trapped(str),
+}
+
+pub struct Vm {
+    pub program: BytecodeProgram,
+    pub script_args: Vec<str>,
+    pub capture_live_console: bool,
+    pub captured_stdout: Vec<str>,
+    pub max_frame_depth: u64,
+    pub tail_call_count: u64,
+
+    // Arena pools for Copy Value handles
+    pub strings: Vec<str>,
+    pub cons_cells: Vec<ConsCell>,
+    pub variants: Vec<VariantObj>,
+    pub closures: Vec<ClosureObj>,
+    pub maps: Vec<MapObj>,
+    pub handlers: Vec<HandlerObj>,
+    pub vnodes: Vec<VNodeObj>,
+    pub urls: Vec<UrlObj>,
+    pub url_params: Vec<UrlParamsObj>,
+    pub responses: Vec<ResponseObj>,
+    pub dom_elements: Vec<DomElemObj>,
+    pub dom_events: Vec<DomEventObj>,
+    pub builtin_names: Vec<str>,
+    builtin_name_ids: Map<str, u32>,
+
+    // Runtime execution state
+    stack: Vec<Value>,
+    frames: Vec<CallFrame>,
+    try_frames: Vec<TryFrame>,
+    providers: Vec<ProviderEntry>,
+}
+
+pub fn Vm.new(move program: BytecodeProgram, move script_args: Vec<str>, capture_live_console: bool) -> Vm {
+    Vm {
+        program,
+        script_args,
+        capture_live_console,
+        captured_stdout: [],
+        max_frame_depth: 0,
+        tail_call_count: 0,
+        strings: [],
+        cons_cells: [],
+        variants: [],
+        closures: [],
+        maps: [],
+        handlers: [],
+        vnodes: [],
+        urls: [],
+        url_params: [],
+        responses: [],
+        dom_elements: [],
+        dom_events: [],
+        builtin_names: [],
+        builtin_name_ids: Map.new<str, u32>(),
+        stack: [],
+        frames: [],
+        try_frames: [],
+        providers: [],
+    }
+}
+
+pub fn Vm.alloc_str(mut vm: Vm, s: str) -> Value {
+    let id = vm.strings.len().to_u32()
+    vm.strings.push(s.clone())
+    .Str(id)
+}
+
+pub fn Vm.get_str(vm: Vm, id: u32) -> str {
+    let idx = id.to_u64()
+    if idx < vm.strings.len() {
+        vm.strings[idx].clone()
+    } else {
+        ""
+    }
+}
+
+priv fn Vm.intern_builtin(mut vm: Vm, name: str) -> Value {
+    if vm.builtin_name_ids.get_cloned(name) is .Some(id) {
+        return .BuiltinFn(id)
+    }
+    let id = vm.builtin_names.len().to_u32()
+    vm.builtin_names.push(name.clone())
+    vm.builtin_name_ids.insert(name.clone(), id)
+    .BuiltinFn(id)
+}
+
+pub fn Vm.alloc_cons(mut vm: Vm, head: Value, tail: u32) -> Value {
+    vm.cons_cells.push(ConsCell { head, tail })
+    .List(vm.cons_cells.len().to_u32())
+}
+
+pub fn Vm.alloc_variant(mut vm: Vm, tag_id: u32, move fields: Vec<Value>) -> Value {
+    let id = vm.variants.len().to_u32()
+    vm.variants.push(VariantObj { tag_id, fields })
+    .Variant(id)
+}
+
+pub fn Vm.make_some(mut vm: Vm, val: Value) -> Value {
+    vm.alloc_variant(0, [val])
+}
+
+pub fn Vm.make_none(mut vm: Vm) -> Value {
+    vm.alloc_variant(1, [])
+}
+
+pub fn Vm.make_ok(mut vm: Vm, val: Value) -> Value {
+    vm.alloc_variant(2, [val])
+}
+
+pub fn Vm.make_err(mut vm: Vm, val: Value) -> Value {
+    vm.alloc_variant(3, [val])
+}
+
+pub fn Vm.make_io_error(mut vm: Vm, msg: str) -> Value {
+    let s = vm.alloc_str(msg)
+    vm.alloc_variant(4, [s])
+}
+
+pub fn Vm.make_http_error(mut vm: Vm, msg: str) -> Value {
+    let s = vm.alloc_str(msg)
+    vm.alloc_variant(6, [s])
+}
+
+pub fn Vm.alloc_handler(mut vm: Vm, move h: HandlerObj) -> Value {
+    let id = vm.handlers.len().to_u32()
+    vm.handlers.push(move h)
+    .Handler(id)
+}
+
+priv fn Vm.alloc_map(mut vm: Vm, move entries: Vec<MapEntry>) -> Value {
+    let id = vm.maps.len().to_u32()
+    vm.maps.push(MapObj { entries })
+    .Map(id)
+}
+
+priv fn Vm.alloc_builtin_mock(mut vm: Vm, name: str) -> Value {
+    if name == "FakeEnv" {
+        return vm.alloc_handler(.FakeEnv { vars: Map.new<str, str>(), args: [] })
+    }
+    if name == "BufferConsole" {
+        return vm.alloc_handler(.BufferConsole { output: [], inputs: [], read_pos: 0 })
+    }
+    if name == "FakeClock" {
+        return vm.alloc_handler(.FakeClock { now_ms: 0 })
+    }
+    if name == "MemFs" {
+        return vm.alloc_handler(.MemFs { files: Map.new<str, str>() })
+    }
+    if name == "FakeHttp" {
+        return vm.alloc_handler(.FakeHttp { default_body: .Some(""), routes: Map.new<str, str>() })
+    }
+    if name == "FakeLocation" {
+        return vm.alloc_handler(.FakeLocation { current_url: "http://localhost/" })
+    }
+    if name == "FakeDom" {
+        return vm.alloc_handler(.FakeDom { title: "", mounted: Map.new<str, u32>() })
+    }
+    if name == "FakeStorage" {
+        return vm.alloc_handler(.FakeStorage { local_items: Map.new<str, str>(), session_items: Map.new<str, str>() })
+    }
+    if name == "FakeHistory" {
+        return vm.alloc_handler(.FakeHistory { entries: ["/"], index: 0 })
+    }
+    if name == "FakeNavigator" {
+        return vm.alloc_handler(.FakeNavigator { user_agent: "OxideTest/0.1", language: "en-US", on_line: true, clipboard: "" })
+    }
+    if name == "FakeWindow" {
+        return vm.alloc_handler(.FakeWindow { width: 1280, height: 720 })
+    }
+    if name == "FakeFetch" {
+        return vm.alloc_handler(.FakeFetch { status: 200, body: "" })
+    }
+    vm.alloc_handler(.User { ops: Map.new<str, Value>() })
+}
+
+priv fn Vm.load_const(mut vm: Vm, idx: u32) -> Value {
+    let i = idx.to_u64()
+    if i >= vm.program.constants.len() {
+        return .Nil
+    }
+    match vm.program.constants[i] {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Float(f) => .Float(f),
+        .Str(s) => {
+            let owned = s.clone()
+            vm.alloc_str(owned)
+        },
+        .FnRef(fid) => .FnRef(fid),
+        .BuiltinFnRef(bname) => {
+            let owned = bname.clone()
+            vm.intern_builtin(owned)
+        },
+        .BuiltinMockRef(mname) => {
+            let owned = mname.clone()
+            vm.alloc_builtin_mock(owned)
+        },
+    }
+}
+
+priv fn Vm.const_str(vm: Vm, idx: u32) -> str {
+    let i = idx.to_u64()
+    if i < vm.program.constants.len() {
+        if vm.program.constants[i] is .Str(s) {
+            return s.clone()
+        }
+    }
+    ""
+}
+
+priv fn Vm.pop(mut vm: Vm) -> Value {
+    try { vm.stack.pop()? } catch { _ => .Nil }
+}
+
+/// Iterative deep structural equality (zero native stack recursion, safe on 100k+ lists).
+pub fn Vm.values_equal(vm: Vm, a: Value, b: Value) -> bool {
+    let work: Vec<(Value, Value)> = [(a, b)]
+    while work.len() > 0 {
+        let (x, y) = try { work.pop()? } catch { _ => break }
+        if x == y {
+            continue
+        }
+        match x {
+            .Str(sa) => match y {
+                .Str(sb) => {
+                    if vm.get_str(sa) != vm.get_str(sb) {
+                        return false
+                    }
+                },
+                _ => return false,
+            },
+            .List(la) => match y {
+                .List(lb) => {
+                    if la == 0 && lb == 0 {
+                        continue
+                    }
+                    if la == 0 || lb == 0 {
+                        return false
+                    }
+                    let ca = vm.cons_cells[(la - 1).to_u64()]
+                    let cb = vm.cons_cells[(lb - 1).to_u64()]
+                    work.push((.List(ca.tail), .List(cb.tail)))
+                    work.push((ca.head, cb.head))
+                },
+                _ => return false,
+            },
+            .Variant(va) => match y {
+                .Variant(vb) => {
+                    let oa = vm.variants[va.to_u64()]
+                    let ob = vm.variants[vb.to_u64()]
+                    if oa.tag_id != ob.tag_id || oa.fields.len() != ob.fields.len() {
+                        return false
+                    }
+                    for i in 0..oa.fields.len() {
+                        work.push((oa.fields[i], ob.fields[i]))
+                    }
+                },
+                _ => return false,
+            },
+            .Map(ma) => match y {
+                .Map(mb) => {
+                    let oa = vm.maps[ma.to_u64()]
+                    let ob = vm.maps[mb.to_u64()]
+                    if oa.entries.len() != ob.entries.len() {
+                        return false
+                    }
+                    for i in 0..oa.entries.len() {
+                        let ka = oa.entries[i].key
+                        let va = oa.entries[i].val
+                        let found = false
+                        for j in 0..ob.entries.len() {
+                            if vm.values_equal(ka, ob.entries[j].key) {
+                                if !vm.values_equal(va, ob.entries[j].val) {
+                                    return false
+                                }
+                                found = true
+                                break
+                            }
+                        }
+                        if !found {
+                            return false
+                        }
+                    }
+                },
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn Vm.format_value(vm: Vm, val: Value) -> str {
+    match val {
+        .Nil => "Nil",
+        .Bool(true) => "True",
+        .Bool(false) => "False",
+        .Int(n) => "${n}",
+        .Float(f) => "${f}",
+        .Str(sid) => vm.get_str(sid),
+        .List(lid) => {
+            let out = "["
+            let cur = lid
+            let first = true
+            let steps: u64 = 0
+            while cur > 0 && steps < 10000 {
+                if !first { out.push(", ") }
+                first = false
+                let cell = vm.cons_cells[(cur - 1).to_u64()]
+                out.push(vm.format_value_repr(cell.head))
+                cur = cell.tail
+                steps = steps + 1
+            }
+            if cur > 0 { out.push(", ...") }
+            out.push("]")
+            out
+        },
+        .Variant(vid) => {
+            let vo = vm.variants[vid.to_u64()]
+            let tname = if vo.tag_id.to_u64() < vm.program.tag_names.len() {
+                vm.program.tag_names[vo.tag_id.to_u64()].clone()
+            } else {
+                "Variant"
+            }
+            if vo.fields.len() == 0 {
+                ".${tname}"
+            } else {
+                let out = ".${tname}("
+                for i in 0..vo.fields.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(vm.format_value_repr(vo.fields[i]))
+                }
+                out.push(")")
+                out
+            }
+        },
+        .Map(mid) => {
+            let mo = vm.maps[mid.to_u64()]
+            "Map(size=${mo.entries.len()})"
+        },
+        .VNode(vid) => vm.render_vnode_html(vid),
+        .Url(uid) => url_href(vm.urls[uid.to_u64()]),
+        .UrlParams(pid) => format_query_pairs(vm.url_params[pid.to_u64()].pairs),
+        .Response(rid) => "Response(status=${vm.responses[rid.to_u64()].status})",
+        .DomElement(eid) => "<${vm.dom_elements[eid.to_u64()].tag}>",
+        .DomEvent(evid) => "Event(${vm.dom_events[evid.to_u64()].event_type})",
+        .Closure(_) => "<fn>",
+        .FnRef(_) => "<fn>",
+        .BuiltinFn(_) => "<builtin fn>",
+        .Handler(_) => "<handler>",
+    }
+}
+
+priv fn Vm.format_value_repr(vm: Vm, val: Value) -> str {
+    match val {
+        .Str(sid) => "\"${vm.get_str(sid)}\"",
+        _ => vm.format_value(val),
+    }
+}
+
+pub fn Vm.list_to_vec(vm: Vm, lid: u32) -> Vec<Value> {
+    let out: Vec<Value> = []
+    let cur = lid
+    while cur > 0 {
+        let cell = vm.cons_cells[(cur - 1).to_u64()]
+        out.push(cell.head)
+        cur = cell.tail
+    }
+    out
+}
+
+pub fn Vm.vec_to_list(mut vm: Vm, elems: [Value]) -> Value {
+    let cur: u32 = 0
+    let i = elems.len()
+    while i > 0 {
+        i = i - 1
+        vm.cons_cells.push(ConsCell { head: elems[i], tail: cur })
+        cur = vm.cons_cells.len().to_u32()
+    }
+    .List(cur)
+}
+
+priv fn Vm.push_call_frame(mut vm: Vm, fn_id: u32, closure_id: Option<u32>, args: [Value]) {
+    let base = vm.stack.len()
+    let f = vm.program.functions[fn_id.to_u64()]
+    let lcount = f.local_count.to_u64()
+    for i in 0..args.len() {
+        vm.stack.push(args[i])
+    }
+    let slots = if lcount > args.len() { lcount } else { args.len() }
+    for _ in args.len()..slots {
+        vm.stack.push(.Nil)
+    }
+    let local_end = base + slots
+    vm.frames.push(CallFrame {
+        fn_id,
+        closure_id,
+        ip: 0,
+        base,
+        local_end,
+    })
+    if vm.frames.len() > vm.max_frame_depth {
+        vm.max_frame_depth = vm.frames.len()
+    }
+}
+
+priv fn Vm.replace_tail_frame(mut vm: Vm, fn_id: u32, closure_id: Option<u32>, args: [Value]) {
+    vm.tail_call_count = vm.tail_call_count + 1
+    let fidx = vm.frames.len() - 1
+    let base = vm.frames[fidx].base
+    vm.stack.truncate(base)
+    let f = vm.program.functions[fn_id.to_u64()]
+    let lcount = f.local_count.to_u64()
+    for i in 0..args.len() {
+        vm.stack.push(args[i])
+    }
+    let slots = if lcount > args.len() { lcount } else { args.len() }
+    for _ in args.len()..slots {
+        vm.stack.push(.Nil)
+    }
+    vm.frames[fidx] = CallFrame {
+        fn_id,
+        closure_id,
+        ip: 0,
+        base,
+        local_end: base + slots,
+    }
+}
+
+priv fn Vm.unwind_fail(mut vm: Vm, err_val: Value, min_frame_depth: u64) -> StepOutcome {
+    if vm.try_frames.len() > 0 {
+        let top_try = vm.try_frames[vm.try_frames.len() - 1]
+        if top_try.frame_depth >= min_frame_depth {
+            let _ = try { vm.try_frames.pop()? } catch { _ => top_try }
+            vm.frames.truncate(top_try.frame_depth)
+            vm.stack.truncate(top_try.stack_len)
+            vm.providers.truncate(top_try.provider_depth)
+            let err_wrapped = vm.make_err(err_val)
+            vm.stack.push(err_wrapped)
+            let fidx = vm.frames.len() - 1
+            vm.frames[fidx].ip = top_try.catch_ip
+            return .Continue
+        }
+    }
+    .Failed(err_val)
+}
+
+priv fn Vm.invoke_reentrant(
+    mut vm: Vm,
+    callee: Value,
+    args: [Value],
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    match callee {
+        .FnRef(fid) => {
+            let target_depth = vm.frames.len()
+            vm.push_call_frame(fid, .None, args)
+            vm.run_loop(target_depth)
+        },
+        .Closure(cid) => {
+            let fid = vm.closures[cid.to_u64()].fn_id
+            let target_depth = vm.frames.len()
+            vm.push_call_frame(fid, .Some(cid), args)
+            vm.run_loop(target_depth)
+        },
+        .BuiltinFn(bid) => {
+            let bname = vm.builtin_names[bid.to_u64()].clone()
+            vm.exec_builtin(bname, args)
+        },
+        _ => .Trapped("Attempted to call non-function value"),
+    }
+}
+
+priv fn ascii_upper(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'a' && ch <= 'z' {
+            b.push_byte(ch - 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move b)? } catch { _ => s.clone() }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'A' && ch <= 'Z' {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move b)? } catch { _ => s.clone() }
+}
+
+priv fn Vm.exec_builtin(
+    mut vm: Vm,
+    name: str,
+    args: [Value],
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    // int.*
+    if name == "int.to_float" {
+        if args[0] is .Int(n) { return .Done(.Float(n.to_f64())) }
+    }
+    if name == "int.to_string" {
+        if args[0] is .Int(n) { return .Done(vm.alloc_str("${n}")) }
+    }
+    if name == "int.parse" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid).trim()
+            let parsed: Option<i64> = try { .Some(std.num.parse_i64(s)?) } catch { _ => .None }
+            return match parsed {
+                .Some(n) => .Done(vm.make_some(.Int(n))),
+                .None => .Done(vm.make_none()),
+            }
+        }
+    }
+    if name == "int.checked_div" {
+        if (args[0] is .Int(a)) && (args[1] is .Int(b)) {
+            if b == 0 {
+                return .Done(vm.make_none())
+            }
+            let q = if a == (-9223372036854775807i64 - 1i64) && b == -1 { a } else { a / b }
+            return .Done(vm.make_some(.Int(q)))
+        }
+    }
+    if name == "int.checked_mod" {
+        if (args[0] is .Int(a)) && (args[1] is .Int(b)) {
+            if b == 0 {
+                return .Done(vm.make_none())
+            }
+            let r = if a == (-9223372036854775807i64 - 1i64) && b == -1 { 0i64 } else { a % b }
+            return .Done(vm.make_some(.Int(r)))
+        }
+    }
+    if name == "int.abs" {
+        if args[0] is .Int(n) {
+            let r = if n < 0 { -n } else { n }
+            return .Done(.Int(r))
+        }
+    }
+    if name == "int.min" {
+        if (args[0] is .Int(a)) && (args[1] is .Int(b)) {
+            return .Done(.Int(if a < b { a } else { b }))
+        }
+    }
+    if name == "int.max" {
+        if (args[0] is .Int(a)) && (args[1] is .Int(b)) {
+            return .Done(.Int(if a > b { a } else { b }))
+        }
+    }
+
+    // float.*
+    if name == "float.round" {
+        if args[0] is .Float(x) {
+            let r = if x >= 0.0 { (x + 0.5).to_i64() } else { (x - 0.5).to_i64() }
+            return .Done(.Int(r))
+        }
+    }
+    if name == "float.floor" {
+        if args[0] is .Float(x) {
+            let t = x.to_i64()
+            let r = if x < t.to_f64() { t - 1 } else { t }
+            return .Done(.Int(r))
+        }
+    }
+    if name == "float.ceil" {
+        if args[0] is .Float(x) {
+            let t = x.to_i64()
+            let r = if x > t.to_f64() { t + 1 } else { t }
+            return .Done(.Int(r))
+        }
+    }
+    if name == "float.to_int" {
+        if args[0] is .Float(x) { return .Done(.Int(x.to_i64())) }
+    }
+    if name == "float.to_string" {
+        if args[0] is .Float(x) { return .Done(vm.alloc_str("${x}")) }
+    }
+    if name == "float.parse" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid).trim()
+            let parsed: Option<f64> = try { .Some(std.num.parse_f64(s)?) } catch { _ => .None }
+            return match parsed {
+                .Some(f) => .Done(vm.make_some(.Float(f))),
+                .None => .Done(vm.make_none()),
+            }
+        }
+    }
+    if name == "float.abs" {
+        if args[0] is .Float(x) { return .Done(.Float(if x < 0.0 { -x } else { x })) }
+    }
+
+    // string.*
+    if name == "string.len" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid)
+            let count: i64 = 0
+            for _ in s.chars() { count = count + 1 }
+            return .Done(.Int(count))
+        }
+    }
+    if name == "string.byte_len" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid)
+            return .Done(.Int(s.len().to_i64()))
+        }
+    }
+    if name == "string.to_graphemes" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid)
+            let parts: Vec<Value> = []
+            let i: u64 = 0
+            while i < s.len() {
+                let b = s.byte(i)
+                let clen: u64 = if b < 0x80 { 1 } else if (b & 0xE0) == 0xC0 { 2 } else if (b & 0xF0) == 0xE0 { 3 } else { 4 }
+                let end = if i + clen <= s.len() { i + clen } else { s.len() }
+                let ch_v: view str = s[i..end]
+                parts.push(vm.alloc_str(ch_v.to_owned()))
+                i = end
+            }
+            return .Done(vm.vec_to_list(parts))
+        }
+    }
+    if name == "string.slice" {
+        if (args[0] is .Str(sid)) && (args[1] is .Int(start_i)) && (args[2] is .Int(len_i)) {
+            let s = vm.get_str(sid)
+            if len_i <= 0 {
+                return .Done(vm.alloc_str(""))
+            }
+            let st: i64 = if start_i < 0 { 0 } else { start_i }
+            let end_cp = st + len_i
+            let out = std.bytes.Bytes.new()
+            let i: u64 = 0
+            let cp: i64 = 0
+            while i < s.len() && cp < end_cp {
+                let b = s.byte(i)
+                let clen: u64 = if b < 0x80 { 1 } else if (b & 0xE0) == 0xC0 { 2 } else if (b & 0xF0) == 0xE0 { 3 } else { 4 }
+                let next = if i + clen <= s.len() { i + clen } else { s.len() }
+                if cp >= st {
+                    let ch_v: view str = s[i..next]
+                    out.push_str(ch_v)
+                }
+                i = next
+                cp = cp + 1
+            }
+            let res = try { std.bytes.Bytes.into_str(move out)? } catch { _ => "" }
+            return .Done(vm.alloc_str(res))
+        }
+    }
+    if name == "string.bytes" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid)
+            let vals: Vec<Value> = []
+            for i in 0..s.len() {
+                vals.push(.Int(s.byte(i).to_i64()))
+            }
+            return .Done(vm.vec_to_list(vals))
+        }
+    }
+    if name == "string.from_bytes" {
+        if args[0] is .List(lid) {
+            let raw_vals = vm.list_to_vec(lid)
+            let buf = std.bytes.Bytes.with_capacity(raw_vals.len())
+            for i in 0..raw_vals.len() {
+                if raw_vals[i] is .Int(b) {
+                    if b < 0 || b > 255 {
+                        return .Done(vm.make_none())
+                    }
+                    buf.push_byte(b.to_u8())
+                }
+            }
+            let decoded: Option<str> = try { .Some(std.bytes.Bytes.into_str(move buf)?) } catch { _ => .None }
+            return match decoded {
+                .Some(s) => {
+                    let sv = vm.alloc_str(s)
+                    .Done(vm.make_some(sv))
+                },
+                .None => .Done(vm.make_none()),
+            }
+        }
+    }
+    if name == "string.trim" {
+        if args[0] is .Str(sid) { return .Done(vm.alloc_str(vm.get_str(sid).trim())) }
+    }
+    if name == "string.split" {
+        if (args[0] is .Str(sid)) && (args[1] is .Str(sep_id)) {
+            let s = vm.get_str(sid)
+            let sep = vm.get_str(sep_id)
+            let parts = s.split(sep)
+            let vals: Vec<Value> = []
+            for i in 0..parts.len() {
+                vals.push(vm.alloc_str(parts[i]))
+            }
+            return .Done(vm.vec_to_list(vals))
+        }
+    }
+    if name == "string.join" {
+        if (args[0] is .List(lid)) && (args[1] is .Str(sep_id)) {
+            let items = vm.list_to_vec(lid)
+            let sep = vm.get_str(sep_id)
+            let out = ""
+            for i in 0..items.len() {
+                if i > 0 { out.push(sep) }
+                if items[i] is .Str(item_sid) {
+                    out.push(vm.get_str(item_sid))
+                }
+            }
+            return .Done(vm.alloc_str(out))
+        }
+    }
+    if name == "string.contains" {
+        if (args[0] is .Str(a)) && (args[1] is .Str(b)) {
+            return .Done(.Bool(vm.get_str(a).contains(vm.get_str(b))))
+        }
+    }
+    if name == "string.starts_with" {
+        if (args[0] is .Str(a)) && (args[1] is .Str(b)) {
+            return .Done(.Bool(vm.get_str(a).starts_with(vm.get_str(b))))
+        }
+    }
+    if name == "string.ends_with" {
+        if (args[0] is .Str(a)) && (args[1] is .Str(b)) {
+            return .Done(.Bool(vm.get_str(a).ends_with(vm.get_str(b))))
+        }
+    }
+    if name == "string.replace" {
+        if (args[0] is .Str(a)) && (args[1] is .Str(b)) && (args[2] is .Str(c)) {
+            return .Done(vm.alloc_str(vm.get_str(a).replace(vm.get_str(b), vm.get_str(c))))
+        }
+    }
+    if name == "string.concat" {
+        if (args[0] is .Str(a)) && (args[1] is .Str(b)) {
+            return .Done(vm.alloc_str("${vm.get_str(a)}${vm.get_str(b)}"))
+        }
+    }
+    if name == "string.to_upper" {
+        if args[0] is .Str(a) { return .Done(vm.alloc_str(ascii_upper(vm.get_str(a)))) }
+    }
+    if name == "string.to_lower" {
+        if args[0] is .Str(a) { return .Done(vm.alloc_str(ascii_lower(vm.get_str(a)))) }
+    }
+
+    // list.*
+    if name == "list.len" {
+        if args[0] is .List(lid) {
+            let count: i64 = 0
+            let cur = lid
+            while cur > 0 {
+                count = count + 1
+                cur = vm.cons_cells[(cur - 1).to_u64()].tail
+            }
+            return .Done(.Int(count))
+        }
+    }
+    if name == "list.is_empty" {
+        if args[0] is .List(lid) { return .Done(.Bool(lid == 0)) }
+    }
+    if name == "list.head" {
+        if args[0] is .List(lid) {
+            if lid == 0 { return .Done(vm.make_none()) }
+            return .Done(vm.make_some(vm.cons_cells[(lid - 1).to_u64()].head))
+        }
+    }
+    if name == "list.tail" {
+        if args[0] is .List(lid) {
+            if lid == 0 { return .Done(vm.make_none()) }
+            return .Done(vm.make_some(.List(vm.cons_cells[(lid - 1).to_u64()].tail)))
+        }
+    }
+    if name == "list.get" {
+        if (args[0] is .List(lid)) && (args[1] is .Int(idx)) {
+            if idx < 0 { return .Done(vm.make_none()) }
+            let cur = lid
+            let i: i64 = 0
+            while cur > 0 {
+                let cell = vm.cons_cells[(cur - 1).to_u64()]
+                if i == idx { return .Done(vm.make_some(cell.head)) }
+                i = i + 1
+                cur = cell.tail
+            }
+            return .Done(vm.make_none())
+        }
+    }
+    if name == "list.reverse" {
+        if args[0] is .List(lid) {
+            let out: u32 = 0
+            let cur = lid
+            while cur > 0 {
+                let cell = vm.cons_cells[(cur - 1).to_u64()]
+                vm.cons_cells.push(ConsCell { head: cell.head, tail: out })
+                out = vm.cons_cells.len().to_u32()
+                cur = cell.tail
+            }
+            return .Done(.List(out))
+        }
+    }
+    if name == "list.append" {
+        if (args[0] is .List(la)) && (args[1] is .List(lb)) {
+            let items = vm.list_to_vec(la)
+            let cur = lb
+            let i = items.len()
+            while i > 0 {
+                i = i - 1
+                vm.cons_cells.push(ConsCell { head: items[i], tail: cur })
+                cur = vm.cons_cells.len().to_u32()
+            }
+            return .Done(.List(cur))
+        }
+    }
+    if name == "list.contains" {
+        if args[0] is .List(lid) {
+            let needle = args[1]
+            let cur = lid
+            while cur > 0 {
+                let cell = vm.cons_cells[(cur - 1).to_u64()]
+                if vm.values_equal(cell.head, needle) {
+                    return .Done(.Bool(true))
+                }
+                cur = cell.tail
+            }
+            return .Done(.Bool(false))
+        }
+    }
+    if name == "list.range" {
+        if (args[0] is .Int(start_n)) && (args[1] is .Int(end_n)) {
+            let cur: u32 = 0
+            if end_n > start_n {
+                let n = end_n - 1
+                loop (k: i64 = n) {
+                    vm.cons_cells.push(ConsCell { head: .Int(k), tail: cur })
+                    cur = vm.cons_cells.len().to_u32()
+                    if k <= start_n { break }
+                    continue(k - 1)
+                }
+            }
+            return .Done(.List(cur))
+        }
+    }
+    if name == "list.map" {
+        if args[0] is .List(lid) {
+            let items = vm.list_to_vec(lid)
+            let mapped: Vec<Value> = []
+            for i in 0..items.len() {
+                match vm.invoke_reentrant(args[1], [items[i]]) {
+                    .Done(v) => mapped.push(v),
+                    .Failed(e) => return .Failed(e),
+                    .Trapped(msg) => return .Trapped(msg.clone()),
+                    .Continue => {},
+                }
+            }
+            return .Done(vm.vec_to_list(mapped))
+        }
+    }
+    if name == "list.filter" {
+        if args[0] is .List(lid) {
+            let items = vm.list_to_vec(lid)
+            let kept: Vec<Value> = []
+            for i in 0..items.len() {
+                match vm.invoke_reentrant(args[1], [items[i]]) {
+                    .Done(.Bool(true)) => kept.push(items[i]),
+                    .Done(_) => {},
+                    .Failed(e) => return .Failed(e),
+                    .Trapped(msg) => return .Trapped(msg.clone()),
+                    .Continue => {},
+                }
+            }
+            return .Done(vm.vec_to_list(kept))
+        }
+    }
+    if name == "list.fold" {
+        if args[0] is .List(lid) {
+            let items = vm.list_to_vec(lid)
+            let acc = args[1]
+            for i in 0..items.len() {
+                match vm.invoke_reentrant(args[2], [acc, items[i]]) {
+                    .Done(v) => acc = v,
+                    .Failed(e) => return .Failed(e),
+                    .Trapped(msg) => return .Trapped(msg.clone()),
+                    .Continue => {},
+                }
+            }
+            return .Done(acc)
+        }
+    }
+    if name == "list.each" {
+        if args[0] is .List(lid) {
+            let items = vm.list_to_vec(lid)
+            for i in 0..items.len() {
+                match vm.invoke_reentrant(args[1], [items[i]]) {
+                    .Done(_) => {},
+                    .Failed(e) => return .Failed(e),
+                    .Trapped(msg) => return .Trapped(msg.clone()),
+                    .Continue => {},
+                }
+            }
+            return .Done(.Nil)
+        }
+    }
+
+    // option.*
+    if name == "option.unwrap_or" {
+        if args[0] is .Variant(vid) {
+            let vo = vm.variants[vid.to_u64()]
+            if vo.tag_id == 0 && vo.fields.len() == 1 {
+                return .Done(vo.fields[0])
+            }
+        }
+        return .Done(args[1])
+    }
+    if name == "option.is_some" {
+        if args[0] is .Variant(vid) {
+            return .Done(.Bool(vm.variants[vid.to_u64()].tag_id == 0))
+        }
+        return .Done(.Bool(false))
+    }
+    if name == "option.is_none" {
+        if args[0] is .Variant(vid) {
+            return .Done(.Bool(vm.variants[vid.to_u64()].tag_id == 1))
+        }
+        return .Done(.Bool(false))
+    }
+    if name == "option.map" {
+        if args[0] is .Variant(vid) {
+            let vo_tag = vm.variants[vid.to_u64()].tag_id
+            if vo_tag == 0 && vm.variants[vid.to_u64()].fields.len() == 1 {
+                let inner = vm.variants[vid.to_u64()].fields[0]
+                return match vm.invoke_reentrant(args[1], [inner]) {
+                    .Done(v) => .Done(vm.make_some(v)),
+                    .Failed(e) => .Failed(e),
+                    .Trapped(msg) => .Trapped(msg.clone()),
+                    .Continue => .Done(vm.make_none()),
+                }
+            }
+        }
+        return .Done(vm.make_none())
+    }
+
+    // map.*
+    if name == "map.new" || name == "map.empty" {
+        return .Done(vm.alloc_map([]))
+    }
+    if name == "map.get" {
+        if args[0] is .Map(mid) {
+            let key = args[1]
+            let entries = vm.maps[mid.to_u64()].entries.clone()
+            for i in 0..entries.len() {
+                if vm.values_equal(entries[i].key, key) {
+                    return .Done(vm.make_some(entries[i].val))
+                }
+            }
+            return .Done(vm.make_none())
+        }
+    }
+    if name == "map.insert" {
+        if args[0] is .Map(mid) {
+            let key = args[1]
+            let val = args[2]
+            let old = vm.maps[mid.to_u64()].entries.clone()
+            let next: Vec<MapEntry> = []
+            let replaced = false
+            for i in 0..old.len() {
+                if vm.values_equal(old[i].key, key) {
+                    next.push(MapEntry { key, val })
+                    replaced = true
+                } else {
+                    next.push(old[i])
+                }
+            }
+            if !replaced {
+                next.push(MapEntry { key, val })
+            }
+            return .Done(vm.alloc_map(move next))
+        }
+    }
+    if name == "map.remove" {
+        if args[0] is .Map(mid) {
+            let key = args[1]
+            let old = vm.maps[mid.to_u64()].entries.clone()
+            let next: Vec<MapEntry> = []
+            for i in 0..old.len() {
+                if !vm.values_equal(old[i].key, key) {
+                    next.push(old[i])
+                }
+            }
+            return .Done(vm.alloc_map(move next))
+        }
+    }
+    if name == "map.contains" {
+        if args[0] is .Map(mid) {
+            let key = args[1]
+            let old = vm.maps[mid.to_u64()].entries.clone()
+            for i in 0..old.len() {
+                if vm.values_equal(old[i].key, key) {
+                    return .Done(.Bool(true))
+                }
+            }
+            return .Done(.Bool(false))
+        }
+    }
+    if name == "map.size" {
+        if args[0] is .Map(mid) {
+            return .Done(.Int(vm.maps[mid.to_u64()].entries.len().to_i64()))
+        }
+    }
+    if name == "map.keys" {
+        if args[0] is .Map(mid) {
+            let old = vm.maps[mid.to_u64()].entries.clone()
+            let ks: Vec<Value> = []
+            for i in 0..old.len() { ks.push(old[i].key) }
+            return .Done(vm.vec_to_list(ks))
+        }
+    }
+    if name == "map.values" {
+        if args[0] is .Map(mid) {
+            let old = vm.maps[mid.to_u64()].entries.clone()
+            let vs: Vec<Value> = []
+            for i in 0..old.len() { vs.push(old[i].val) }
+            return .Done(vm.vec_to_list(vs))
+        }
+    }
+
+    // Deterministic mock constructors
+    if name == "FakeEnv.empty" {
+        return .Done(vm.alloc_handler(.FakeEnv { vars: Map.new<str, str>(), args: [] }))
+    }
+    if name == "FakeEnv.single" {
+        if (args[0] is .Str(k)) && (args[1] is .Str(v)) {
+            let vars = Map.new<str, str>()
+            vars.insert(vm.get_str(k), vm.get_str(v))
+            return .Done(vm.alloc_handler(.FakeEnv { vars, args: [] }))
+        }
+    }
+    if name == "FakeEnv.from_map" {
+        if args[0] is .Map(mid) {
+            let vars = Map.new<str, str>()
+            let entries = vm.maps[mid.to_u64()].entries.clone()
+            for i in 0..entries.len() {
+                if (entries[i].key is .Str(ks)) && (entries[i].val is .Str(vs)) {
+                    vars.insert(vm.get_str(ks), vm.get_str(vs))
+                }
+            }
+            return .Done(vm.alloc_handler(.FakeEnv { vars, args: [] }))
+        }
+    }
+    if name == "BufferConsole.new" {
+        return .Done(vm.alloc_handler(.BufferConsole { output: [], inputs: [], read_pos: 0 }))
+    }
+    if name == "BufferConsole.with_inputs" {
+        if args[0] is .List(lid) {
+            let items = vm.list_to_vec(lid)
+            let lines: Vec<str> = []
+            for i in 0..items.len() {
+                if items[i] is .Str(s) { lines.push(vm.get_str(s)) }
+            }
+            return .Done(vm.alloc_handler(.BufferConsole { output: [], inputs: lines, read_pos: 0 }))
+        }
+    }
+    if name == "FakeClock.fixed" {
+        if args[0] is .Int(ms) {
+            return .Done(vm.alloc_handler(.FakeClock { now_ms: ms }))
+        }
+    }
+    if name == "MemFs.empty" {
+        return .Done(vm.alloc_handler(.MemFs { files: Map.new<str, str>() }))
+    }
+    if name == "MemFs.single" {
+        if (args[0] is .Str(p)) && (args[1] is .Str(c)) {
+            let files = Map.new<str, str>()
+            files.insert(vm.get_str(p), vm.get_str(c))
+            return .Done(vm.alloc_handler(.MemFs { files }))
+        }
+    }
+    if name == "MemFs.from_map" {
+        if args[0] is .Map(mid) {
+            let files = Map.new<str, str>()
+            let entries = vm.maps[mid.to_u64()].entries.clone()
+            for i in 0..entries.len() {
+                if (entries[i].key is .Str(ks)) && (entries[i].val is .Str(vs)) {
+                    files.insert(vm.get_str(ks), vm.get_str(vs))
+                }
+            }
+            return .Done(vm.alloc_handler(.MemFs { files }))
+        }
+    }
+    if name == "FakeHttp.fixed" {
+        if args[0] is .Str(body) {
+            return .Done(vm.alloc_handler(.FakeHttp { default_body: .Some(vm.get_str(body)), routes: Map.new<str, str>() }))
+        }
+    }
+    if name == "FakeHttp.from_map" {
+        if args[0] is .Map(mid) {
+            let routes = Map.new<str, str>()
+            let entries = vm.maps[mid.to_u64()].entries.clone()
+            for i in 0..entries.len() {
+                if (entries[i].key is .Str(ks)) && (entries[i].val is .Str(vs)) {
+                    routes.insert(vm.get_str(ks), vm.get_str(vs))
+                }
+            }
+            return .Done(vm.alloc_handler(.FakeHttp { default_body: .None, routes }))
+        }
+    }
+
+    // Web pure built-ins & Web mock constructors
+    if vm.exec_web_builtin(name, args) is .Some(web_out) {
+        return web_out
+    }
+
+    .Trapped("Unknown builtin function '${name}'")
+}
+
+priv fn Vm.perform_effect(
+    mut vm: Vm,
+    effect_name: str,
+    op_name: str,
+    args: [Value],
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    // 1. Search active `provide` stack from innermost to outermost
+    let pi = vm.providers.len()
+    while pi > 0 {
+        pi = pi - 1
+        if vm.providers[pi].effect_name == effect_name {
+            let hid = vm.providers[pi].handler_id.to_u64()
+            let h_kind = vm.handlers[hid].clone()
+            match h_kind {
+                .User { ops } => {
+                    if ops.get_cloned(op_name) is .Some(op_fn) {
+                        return vm.invoke_reentrant(op_fn, args)
+                    }
+                    return .Trapped("Provided handler for '${effect_name}' is missing operation '${op_name}'")
+                },
+                .FakeEnv { vars, args: mock_args } => {
+                    if op_name == "get" {
+                        if args[0] is .Str(ks) {
+                            let k = vm.get_str(ks)
+                            return match vars.get_cloned(k) {
+                                .Some(v) => {
+                                    let sv = vm.alloc_str(v)
+                                    .Done(vm.make_some(sv))
+                                },
+                                .None => .Done(vm.make_none()),
+                            }
+                        }
+                    }
+                    if op_name == "args" {
+                        let vals: Vec<Value> = []
+                        for i in 0..mock_args.len() {
+                            vals.push(vm.alloc_str(mock_args[i]))
+                        }
+                        return .Done(vm.vec_to_list(vals))
+                    }
+                    return .Trapped("Unsupported Env op '${op_name}'")
+                },
+                .BufferConsole { output, inputs, read_pos } => {
+                    if op_name == "print" || op_name == "write" || op_name == "eprint" {
+                        let msg = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+                        let out_copy = output.clone()
+                        out_copy.push(msg)
+                        vm.handlers[hid] = .BufferConsole { output: out_copy, inputs, read_pos }
+                        return .Done(.Nil)
+                    }
+                    if op_name == "read_line" {
+                        let line = if read_pos < inputs.len() {
+                            let l = inputs[read_pos].clone()
+                            vm.handlers[hid] = .BufferConsole { output, inputs, read_pos: read_pos + 1 }
+                            l
+                        } else {
+                            ""
+                        }
+                        return .Done(vm.alloc_str(line))
+                    }
+                    return .Trapped("Unsupported Console op '${op_name}'")
+                },
+                .FakeClock { now_ms } => {
+                    if op_name == "now_ms" {
+                        return .Done(.Int(now_ms))
+                    }
+                    if op_name == "monotonic_ns" {
+                        return .Done(.Int(now_ms * 1_000_000))
+                    }
+                    return .Trapped("Unsupported Clock op '${op_name}'")
+                },
+                .MemFs { files } => {
+                    if op_name == "read_text" {
+                        if args[0] is .Str(ps) {
+                            let path = vm.get_str(ps)
+                            return match files.get_cloned(path) {
+                                .Some(c) => .Done(vm.alloc_str(c)),
+                                .None => .Failed(vm.make_io_error("not found: ${path}")),
+                            }
+                        }
+                    }
+                    if op_name == "write_text" {
+                        if (args[0] is .Str(ps)) && (args[1] is .Str(cs)) {
+                            let next_files = files.clone()
+                            next_files.insert(vm.get_str(ps), vm.get_str(cs))
+                            vm.handlers[hid] = .MemFs { files: next_files }
+                            return .Done(.Nil)
+                        }
+                    }
+                    if op_name == "exists" {
+                        if args[0] is .Str(ps) {
+                            return .Done(.Bool(files.contains(vm.get_str(ps))))
+                        }
+                    }
+                    if op_name == "list_dir" {
+                        let ks = files.keys_view()
+                        let vals: Vec<Value> = []
+                        for i in 0..ks.len() {
+                            vals.push(vm.alloc_str(ks[i]))
+                        }
+                        return .Done(vm.vec_to_list(vals))
+                    }
+                    return .Trapped("Unsupported Fs op '${op_name}'")
+                },
+                .FakeHttp { default_body, routes } => {
+                    if op_name == "get" || op_name == "post" {
+                        if args[0] is .Str(us) {
+                            let url = vm.get_str(us)
+                            if routes.get_cloned(url) is .Some(body) {
+                                return .Done(vm.alloc_str(body))
+                            }
+                            if default_body is .Some(body) {
+                                return .Done(vm.alloc_str(body))
+                            }
+                            return .Failed(vm.make_http_error("no mock route for ${url}"))
+                        }
+                    }
+                    return .Trapped("Unsupported Http op '${op_name}'")
+                },
+                _ => {
+                    return vm.perform_web_mock(hid, effect_name, op_name, args)
+                },
+            }
+        }
+    }
+
+    // 2. Native Blood host capability handlers
+    if effect_name == "Console" {
+        if op_name == "print" {
+            let msg = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+            if vm.capture_live_console {
+                vm.captured_stdout.push(msg)
+            } else {
+                let _ = try { std.sys.Stdio.write_out("${msg}\n")? } catch { _ => {} }
+            }
+            return .Done(.Nil)
+        }
+        if op_name == "write" {
+            let msg = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+            if vm.capture_live_console {
+                vm.captured_stdout.push(msg)
+            } else {
+                let _ = try { std.sys.Stdio.write_out(msg)? } catch { _ => {} }
+            }
+            return .Done(.Nil)
+        }
+        if op_name == "eprint" {
+            let msg = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+            std.sys.Stdio.eprintln(msg)
+            return .Done(.Nil)
+        }
+        if op_name == "read_line" {
+            let buf = std.bytes.Bytes.new()
+            let _ = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => 0u64 }
+            let raw = try { std.bytes.Bytes.into_str(move buf)? } catch { _ => "" }
+            let lines = raw.lines()
+            let first = if lines.len() > 0 { lines[0].clone() } else { "" }
+            return .Done(vm.alloc_str(first))
+        }
+    }
+
+    if effect_name == "Env" {
+        if op_name == "get" {
+            if args[0] is .Str(ks) {
+                let k = vm.get_str(ks)
+                return match std.sys.Env.var(k) {
+                    .Some(v) => {
+                        let sv = vm.alloc_str(v)
+                        .Done(vm.make_some(sv))
+                    },
+                    .None => .Done(vm.make_none()),
+                }
+            }
+        }
+        if op_name == "args" {
+            let vals: Vec<Value> = []
+            for i in 0..vm.script_args.len() {
+                vals.push(vm.alloc_str(vm.script_args[i]))
+            }
+            return .Done(vm.vec_to_list(vals))
+        }
+    }
+
+    if effect_name == "Clock" {
+        if op_name == "now_ms" {
+            let ts = std.sys.Clock.wall()
+            return .Done(.Int(ts.ns / 1_000_000))
+        }
+        if op_name == "monotonic_ns" {
+            let ns = std.sys.Clock.now()
+            return .Done(.Int(ns.to_i64()))
+        }
+    }
+
+    if effect_name == "Fs" {
+        if op_name == "read_text" {
+            if args[0] is .Str(ps) {
+                let path = vm.get_str(ps)
+                let res: Result<str, str> = try {
+                    .Ok(std.sys.Fs.read_text(path)?)
+                } catch {
+                    std.sys.IoError { kind, .. } => .Err("${path}: ${kind}"),
+                    std.Malformed { at } => .Err("${path}: invalid UTF-8 at byte ${at}"),
+                }
+                return match res {
+                    .Ok(text) => .Done(vm.alloc_str(text)),
+                    .Err(msg) => .Failed(vm.make_io_error(msg)),
+                }
+            }
+        }
+        if op_name == "write_text" {
+            if (args[0] is .Str(ps)) && (args[1] is .Str(cs)) {
+                let path = vm.get_str(ps)
+                let content = vm.get_str(cs)
+                let err_opt: Option<str> = try {
+                    std.sys.write_text(path, content)?
+                    .None
+                } catch {
+                    std.sys.IoError { kind, .. } => .Some("${path}: ${kind}"),
+                }
+                return match err_opt {
+                    .None => .Done(.Nil),
+                    .Some(msg) => .Failed(vm.make_io_error(msg)),
+                }
+            }
+        }
+        if op_name == "exists" {
+            if args[0] is .Str(ps) {
+                let path = vm.get_str(ps)
+                let ex = try { std.sys.Fs.exists(path)? } catch { _ => false }
+                return .Done(.Bool(ex))
+            }
+        }
+        if op_name == "list_dir" {
+            if args[0] is .Str(ps) {
+                let path = vm.get_str(ps)
+                let res: Result<Vec<str>, str> = try {
+                    let entries = std.sys.Fs.list(path)?
+                    let names: Vec<str> = []
+                    for i in 0..entries.len() {
+                        names.push(entries[i].name.clone())
+                    }
+                    .Ok(names)
+                } catch {
+                    std.sys.IoError { kind, .. } => .Err("${path}: ${kind}"),
+                }
+                return match res {
+                    .Ok(names) => {
+                        let vals: Vec<Value> = []
+                        for i in 0..names.len() {
+                            vals.push(vm.alloc_str(names[i]))
+                        }
+                        .Done(vm.vec_to_list(vals))
+                    },
+                    .Err(msg) => .Failed(vm.make_io_error(msg)),
+                }
+            }
+        }
+    }
+
+    if effect_name == "Http" {
+        if op_name == "get" {
+            if args[0] is .Str(us) {
+                let url = vm.get_str(us)
+                let cmd = std.sys.command("curl")
+                std.sys.arg(mut cmd, "-fsSL")
+                std.sys.arg(mut cmd, url)
+                let res: Result<str, str> = try {
+                    let out = std.sys.Process.run_status(cmd)?
+                    match out.status {
+                        .Code { code } if code == 0 => .Ok(out.stdout),
+                        _ => .Err("HTTP GET failed: ${out.stderr}"),
+                    }
+                } catch {
+                    std.sys.IoError { kind, .. } => .Err("HTTP GET spawn failed: ${kind}"),
+                }
+                return match res {
+                    .Ok(body) => .Done(vm.alloc_str(body)),
+                    .Err(msg) => .Failed(vm.make_http_error(msg)),
+                }
+            }
+        }
+        if op_name == "post" {
+            if (args[0] is .Str(us)) && (args[1] is .Str(bs)) {
+                let url = vm.get_str(us)
+                let body = vm.get_str(bs)
+                let cmd = std.sys.command("curl")
+                std.sys.arg(mut cmd, "-fsSL")
+                std.sys.arg(mut cmd, "-X")
+                std.sys.arg(mut cmd, "POST")
+                std.sys.arg(mut cmd, "-d")
+                std.sys.arg(mut cmd, body)
+                std.sys.arg(mut cmd, url)
+                let res: Result<str, str> = try {
+                    let out = std.sys.Process.run_status(cmd)?
+                    match out.status {
+                        .Code { code } if code == 0 => .Ok(out.stdout),
+                        _ => .Err("HTTP POST failed: ${out.stderr}"),
+                    }
+                } catch {
+                    std.sys.IoError { kind, .. } => .Err("HTTP POST spawn failed: ${kind}"),
+                }
+                return match res {
+                    .Ok(resp) => .Done(vm.alloc_str(resp)),
+                    .Err(msg) => .Failed(vm.make_http_error(msg)),
+                }
+            }
+        }
+    }
+
+    // Headless CLI host fallbacks for Browser capabilities (`Dom`, `Location`, `Storage`, `History`, `Navigator`, `Window`, `Fetch`)
+    if effect_name == "Dom" || effect_name == "Location" || effect_name == "Storage"
+        || effect_name == "History" || effect_name == "Navigator" || effect_name == "Window"
+    {
+        let mock_val = vm.alloc_builtin_mock("Fake${effect_name}")
+        if mock_val is .Handler(hid) {
+            return vm.perform_web_mock(hid.to_u64(), effect_name, op_name, args)
+        }
+    }
+    if effect_name == "Fetch" {
+        if (op_name == "get" || op_name == "post_json") && (args[0] is .Str(us)) {
+            let url = vm.get_str(us)
+            let cmd = std.sys.command("curl")
+            std.sys.arg(mut cmd, "-fsSL")
+            if op_name == "post_json" && args.len() > 1 {
+                std.sys.arg(mut cmd, "-X")
+                std.sys.arg(mut cmd, "POST")
+                std.sys.arg(mut cmd, "-H")
+                std.sys.arg(mut cmd, "Content-Type: application/json")
+                std.sys.arg(mut cmd, "-d")
+                std.sys.arg(mut cmd, vm.format_value(args[1]))
+            }
+            std.sys.arg(mut cmd, url)
+            let res: Result<str, str> = try {
+                let out = std.sys.Process.run_status(cmd)?
+                match out.status {
+                    .Code { code } if code == 0 => .Ok(out.stdout),
+                    _ => .Err("Fetch failed: ${out.stderr}"),
+                }
+            } catch {
+                std.sys.IoError { kind, .. } => .Err("Fetch spawn failed: ${kind}"),
+            }
+            return match res {
+                .Ok(body) => {
+                    let rid = vm.responses.len().to_u32()
+                    vm.responses.push(ResponseObj {
+                        status: 200,
+                        status_text: "OK",
+                        url,
+                        body,
+                        headers: Map.new<str, str>(),
+                    })
+                    .Done(.Response(rid))
+                },
+                .Err(msg) => .Failed(vm.make_http_error(msg)),
+            }
+        }
+    }
+
+    .Trapped("No provider for effect '${effect_name}.${op_name}'")
+}
+
+priv fn Vm.run_loop(
+    mut vm: Vm,
+    target_depth: u64,
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    loop {
+        if vm.frames.len() <= target_depth {
+            let res = vm.pop()
+            break .Done(res)
+        }
+        let fidx = vm.frames.len() - 1
+        let fn_id = vm.frames[fidx].fn_id
+        let ip = vm.frames[fidx].ip
+        let base = vm.frames[fidx].base
+        let code_len = vm.program.functions[fn_id.to_u64()].code.len()
+        if ip >= code_len {
+            let ret_val: Value = .Nil
+            let _ = try { vm.frames.pop()? } catch { _ => break .Trapped("frame underflow") }
+            vm.stack.truncate(base)
+            vm.stack.push(ret_val)
+            continue
+        }
+        let op = vm.program.functions[fn_id.to_u64()].code[ip]
+        vm.frames[fidx].ip = ip + 1
+
+        match op {
+            .OpConst(cidx) => {
+                let v = vm.load_const(cidx)
+                vm.stack.push(v)
+            },
+            .OpLoad(slot) => {
+                let v = vm.stack[base + slot.to_u64()]
+                vm.stack.push(v)
+            },
+            .OpStore(slot) => {
+                let v = vm.pop()
+                vm.stack[base + slot.to_u64()] = v
+            },
+            .OpLoadUpvalue(uidx) => {
+                let v: Value = match vm.frames[fidx].closure_id {
+                    .Some(cid) => vm.closures[cid.to_u64()].captures[uidx.to_u64()],
+                    .None => .Nil,
+                }
+                vm.stack.push(v)
+            },
+            .OpPop => {
+                let _ = vm.pop()
+            },
+            .OpDup => {
+                let top = vm.stack[vm.stack.len() - 1]
+                vm.stack.push(top)
+            },
+            .OpReturn => {
+                let ret_val = vm.pop()
+                let _ = try { vm.frames.pop()? } catch { _ => break .Trapped("frame underflow") }
+                vm.stack.truncate(base)
+                vm.stack.push(ret_val)
+            },
+            .OpCall(argc) => {
+                let n = argc.to_u64()
+                let args: Vec<Value> = []
+                let start = vm.stack.len() - n
+                for i in start..vm.stack.len() {
+                    args.push(vm.stack[i])
+                }
+                vm.stack.truncate(start)
+                let callee = vm.pop()
+                match callee {
+                    .FnRef(target_fid) => {
+                        vm.push_call_frame(target_fid, .None, args)
+                    },
+                    .Closure(cid) => {
+                        let target_fid = vm.closures[cid.to_u64()].fn_id
+                        vm.push_call_frame(target_fid, .Some(cid), args)
+                    },
+                    .BuiltinFn(bid) => {
+                        let bname = vm.builtin_names[bid.to_u64()].clone()
+                        match vm.exec_builtin(bname, args) {
+                            .Done(v) => vm.stack.push(v),
+                            .Failed(err_v) => {
+                                match vm.unwind_fail(err_v, target_depth + 1) {
+                                    .Continue => {},
+                                    other => break other,
+                                }
+                            },
+                            .Trapped(msg) => break .Trapped(msg.clone()),
+                            .Continue => {},
+                        }
+                    },
+                    _ => break .Trapped("Attempted to call non-function value"),
+                }
+            },
+            .OpTailCall(argc) => {
+                let n = argc.to_u64()
+                let args: Vec<Value> = []
+                let start = vm.stack.len() - n
+                for i in start..vm.stack.len() {
+                    args.push(vm.stack[i])
+                }
+                vm.stack.truncate(start)
+                let callee = vm.pop()
+                match callee {
+                    .FnRef(target_fid) => {
+                        vm.replace_tail_frame(target_fid, .None, args)
+                    },
+                    .Closure(cid) => {
+                        let target_fid = vm.closures[cid.to_u64()].fn_id
+                        vm.replace_tail_frame(target_fid, .Some(cid), args)
+                    },
+                    .BuiltinFn(bid) => {
+                        let bname = vm.builtin_names[bid.to_u64()].clone()
+                        match vm.exec_builtin(bname, args) {
+                            .Done(v) => {
+                                // Tail call to builtin: pop current frame and push result
+                                let _ = try { vm.frames.pop()? } catch { _ => break .Trapped("frame underflow") }
+                                vm.stack.truncate(base)
+                                vm.stack.push(v)
+                            },
+                            .Failed(err_v) => {
+                                match vm.unwind_fail(err_v, target_depth + 1) {
+                                    .Continue => {},
+                                    other => break other,
+                                }
+                            },
+                            .Trapped(msg) => break .Trapped(msg.clone()),
+                            .Continue => {},
+                        }
+                    },
+                    _ => break .Trapped("Attempted tail call on non-function value"),
+                }
+            },
+            .OpMakeVariant { tag_id, arity } => {
+                let n = arity.to_u64()
+                let fields: Vec<Value> = []
+                let start = vm.stack.len() - n
+                for i in start..vm.stack.len() {
+                    fields.push(vm.stack[i])
+                }
+                vm.stack.truncate(start)
+                let v = vm.alloc_variant(tag_id, move fields)
+                vm.stack.push(v)
+            },
+            .OpMatchTag { tag_id, arity, fail_jump } => {
+                let subj = vm.pop()
+                let matched = false
+                if subj is .Variant(vid) {
+                    let vo_tag = vm.variants[vid.to_u64()].tag_id
+                    let vo_len = vm.variants[vid.to_u64()].fields.len()
+                    if vo_tag == tag_id && vo_len == arity.to_u64() {
+                        matched = true
+                        for i in 0..vo_len {
+                            let fv = vm.variants[vid.to_u64()].fields[i]
+                            vm.stack.push(fv)
+                        }
+                    }
+                }
+                if !matched {
+                    vm.frames[fidx].ip = fail_jump.to_u64()
+                }
+            },
+            .OpEmptyList => {
+                vm.stack.push(.List(0))
+            },
+            .OpListCons => {
+                let tail_v = vm.pop()
+                let head_v = vm.pop()
+                let tail_id: u32 = match tail_v {
+                    .List(id) => id,
+                    _ => 0,
+                }
+                let list_v = vm.alloc_cons(head_v, tail_id)
+                vm.stack.push(list_v)
+            },
+            .OpMatchListEmpty { fail_jump } => {
+                let subj = vm.pop()
+                let is_empty = match subj {
+                    .List(id) => id == 0,
+                    _ => false,
+                }
+                if !is_empty {
+                    vm.frames[fidx].ip = fail_jump.to_u64()
+                }
+            },
+            .OpMatchListCons { fail_jump } => {
+                let subj = vm.pop()
+                match subj {
+                    .List(id) if id > 0 => {
+                        let cell = vm.cons_cells[(id - 1).to_u64()]
+                        vm.stack.push(.List(cell.tail))
+                        vm.stack.push(cell.head)
+                    },
+                    _ => {
+                        vm.frames[fidx].ip = fail_jump.to_u64()
+                    },
+                }
+            },
+            .OpMakeClosure { fn_id: c_fid, capture_count } => {
+                let n = capture_count.to_u64()
+                let caps: Vec<Value> = []
+                let start = vm.stack.len() - n
+                for i in start..vm.stack.len() {
+                    caps.push(vm.stack[i])
+                }
+                vm.stack.truncate(start)
+                let cid = vm.closures.len().to_u32()
+                vm.closures.push(ClosureObj { fn_id: c_fid, captures: caps })
+                vm.stack.push(.Closure(cid))
+            },
+            .OpMakeHandler(desc_id) => {
+                let op_names = vm.program.handler_descs[desc_id.to_u64()].op_names.clone()
+                let n = op_names.len()
+                let start = vm.stack.len() - n
+                let ops = Map.new<str, Value>()
+                for i in 0..n {
+                    ops.insert(op_names[i].clone(), vm.stack[start + i])
+                }
+                vm.stack.truncate(start)
+                let hv = vm.alloc_handler(.User { ops })
+                vm.stack.push(hv)
+            },
+            .OpPushProvider(eff_const) => {
+                let hv = vm.pop()
+                let eff_name = vm.const_str(eff_const)
+                let hid: u32 = match hv {
+                    .Handler(id) => id,
+                    _ => 0,
+                }
+                vm.providers.push(ProviderEntry { effect_name: eff_name, handler_id: hid })
+            },
+            .OpPopProvider(count) => {
+                let c = count.to_u64()
+                if vm.providers.len() >= c {
+                    vm.providers.truncate(vm.providers.len() - c)
+                }
+            },
+            .OpPerform { effect_const, op_const, argc } => {
+                let n = argc.to_u64()
+                let args: Vec<Value> = []
+                let start = vm.stack.len() - n
+                for i in start..vm.stack.len() {
+                    args.push(vm.stack[i])
+                }
+                vm.stack.truncate(start)
+                let eff_name = vm.const_str(effect_const)
+                let op_name = vm.const_str(op_const)
+                match vm.perform_effect(eff_name, op_name, args) {
+                    .Done(v) => vm.stack.push(v),
+                    .Failed(err_v) => {
+                        match vm.unwind_fail(err_v, target_depth + 1) {
+                            .Continue => {},
+                            other => break other,
+                        }
+                    },
+                    .Trapped(msg) => break .Trapped(msg),
+                    .Continue => {},
+                }
+            },
+            .OpTryBegin { catch_ip } => {
+                vm.try_frames.push(TryFrame {
+                    frame_depth: vm.frames.len(),
+                    stack_len: vm.stack.len(),
+                    provider_depth: vm.providers.len(),
+                    catch_ip: catch_ip.to_u64(),
+                })
+            },
+            .OpTryEnd => {
+                let _ = try { vm.try_frames.pop()? } catch { _ => TryFrame { frame_depth: 0, stack_len: 0, provider_depth: 0, catch_ip: 0 } }
+                let val = vm.pop()
+                let ok_v = vm.make_ok(val)
+                vm.stack.push(ok_v)
+            },
+            .OpFail => {
+                let err_val = vm.pop()
+                match vm.unwind_fail(err_val, target_depth + 1) {
+                    .Continue => {},
+                    other => break other,
+                }
+            },
+            .OpUnwrapResult => {
+                let res_v = vm.pop()
+                match res_v {
+                    .Variant(vid) => {
+                        let tag = vm.variants[vid.to_u64()].tag_id
+                        let has_field = vm.variants[vid.to_u64()].fields.len() == 1
+                        if tag == 2 && has_field {
+                            // .Ok(v)
+                            vm.stack.push(vm.variants[vid.to_u64()].fields[0])
+                        } else if tag == 3 && has_field {
+                            // .Err(e)
+                            let err_v = vm.variants[vid.to_u64()].fields[0]
+                            match vm.unwind_fail(err_v, target_depth + 1) {
+                                .Continue => {},
+                                other => break other,
+                            }
+                        } else {
+                            break .Trapped("Expected Result (.Ok / .Err) for '?' operator")
+                        }
+                    },
+                    _ => break .Trapped("Expected Result value for '?' operator"),
+                }
+            },
+            .OpAdd => {
+                let b = vm.pop()
+                let a = vm.pop()
+                match a {
+                    .Int(x) => match b {
+                        .Int(y) => vm.stack.push(.Int(x + y)),
+                        _ => break .Trapped("type mismatch in '+'"),
+                    },
+                    .Float(x) => match b {
+                        .Float(y) => vm.stack.push(.Float(x + y)),
+                        _ => break .Trapped("type mismatch in '+'"),
+                    },
+                    .Str(sa) => match b {
+                        .Str(sb) => {
+                            let combined = "${vm.get_str(sa)}${vm.get_str(sb)}"
+                            let sv = vm.alloc_str(combined)
+                            vm.stack.push(sv)
+                        },
+                        _ => break .Trapped("type mismatch in '+'"),
+                    },
+                    _ => break .Trapped("type mismatch in '+'"),
+                }
+            },
+            .OpSub => {
+                let b = vm.pop()
+                let a = vm.pop()
+                match a {
+                    .Int(x) => match b { .Int(y) => vm.stack.push(.Int(x - y)), _ => break .Trapped("type mismatch in '-'") },
+                    .Float(x) => match b { .Float(y) => vm.stack.push(.Float(x - y)), _ => break .Trapped("type mismatch in '-'") },
+                    _ => break .Trapped("type mismatch in '-'"),
+                }
+            },
+            .OpMul => {
+                let b = vm.pop()
+                let a = vm.pop()
+                match a {
+                    .Int(x) => match b { .Int(y) => vm.stack.push(.Int(x * y)), _ => break .Trapped("type mismatch in '*'") },
+                    .Float(x) => match b { .Float(y) => vm.stack.push(.Float(x * y)), _ => break .Trapped("type mismatch in '*'") },
+                    _ => break .Trapped("type mismatch in '*'"),
+                }
+            },
+            .OpDiv => {
+                let b = vm.pop()
+                let a = vm.pop()
+                match a {
+                    .Int(x) => match b {
+                        .Int(y) => {
+                            // Spec 3.2: `/` on Int is total and returns 0 when divisor is 0
+                            let q = if y == 0 {
+                                0i64
+                            } else if x == (-9223372036854775807i64 - 1i64) && y == -1 {
+                                x
+                            } else {
+                                x / y
+                            }
+                            vm.stack.push(.Int(q))
+                        },
+                        _ => break .Trapped("type mismatch in '/'"),
+                    },
+                    .Float(x) => match b {
+                        .Float(y) => vm.stack.push(.Float(x / y)),
+                        _ => break .Trapped("type mismatch in '/'"),
+                    },
+                    _ => break .Trapped("type mismatch in '/'"),
+                }
+            },
+            .OpMod => {
+                let b = vm.pop()
+                let a = vm.pop()
+                match a {
+                    .Int(x) => match b {
+                        .Int(y) => {
+                            // Spec 3.2: `%` on Int is total and returns 0 when divisor is 0
+                            let r = if y == 0 {
+                                0i64
+                            } else if x == (-9223372036854775807i64 - 1i64) && y == -1 {
+                                0i64
+                            } else {
+                                x % y
+                            }
+                            vm.stack.push(.Int(r))
+                        },
+                        _ => break .Trapped("type mismatch in '%'"),
+                    },
+                    .Float(x) => match b {
+                        .Float(y) => vm.stack.push(.Float(x % y)),
+                        _ => break .Trapped("type mismatch in '%'"),
+                    },
+                    _ => break .Trapped("type mismatch in '%'"),
+                }
+            },
+            .OpNeg => {
+                let a = vm.pop()
+                match a {
+                    .Int(x) => vm.stack.push(.Int(-x)),
+                    .Float(x) => vm.stack.push(.Float(-x)),
+                    _ => break .Trapped("type mismatch in unary '-'"),
+                }
+            },
+            .OpNot => {
+                let a = vm.pop()
+                match a {
+                    .Bool(x) => vm.stack.push(.Bool(!x)),
+                    _ => break .Trapped("type mismatch in '!'"),
+                }
+            },
+            .OpEq => {
+                let b = vm.pop()
+                let a = vm.pop()
+                vm.stack.push(.Bool(vm.values_equal(a, b)))
+            },
+            .OpNeq => {
+                let b = vm.pop()
+                let a = vm.pop()
+                vm.stack.push(.Bool(!vm.values_equal(a, b)))
+            },
+            .OpLt => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = match a {
+                    .Int(x) => match b { .Int(y) => x < y, _ => false },
+                    .Float(x) => match b { .Float(y) => x < y, _ => false },
+                    .Str(sa) => match b { .Str(sb) => vm.get_str(sa) < vm.get_str(sb), _ => false },
+                    _ => false,
+                }
+                vm.stack.push(.Bool(r))
+            },
+            .OpLte => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = match a {
+                    .Int(x) => match b { .Int(y) => x <= y, _ => false },
+                    .Float(x) => match b { .Float(y) => x <= y, _ => false },
+                    .Str(sa) => match b { .Str(sb) => vm.get_str(sa) <= vm.get_str(sb), _ => false },
+                    _ => false,
+                }
+                vm.stack.push(.Bool(r))
+            },
+            .OpGt => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = match a {
+                    .Int(x) => match b { .Int(y) => x > y, _ => false },
+                    .Float(x) => match b { .Float(y) => x > y, _ => false },
+                    .Str(sa) => match b { .Str(sb) => vm.get_str(sa) > vm.get_str(sb), _ => false },
+                    _ => false,
+                }
+                vm.stack.push(.Bool(r))
+            },
+            .OpGte => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = match a {
+                    .Int(x) => match b { .Int(y) => x >= y, _ => false },
+                    .Float(x) => match b { .Float(y) => x >= y, _ => false },
+                    .Str(sa) => match b { .Str(sb) => vm.get_str(sa) >= vm.get_str(sb), _ => false },
+                    _ => false,
+                }
+                vm.stack.push(.Bool(r))
+            },
+            .OpJump(target) => {
+                vm.frames[fidx].ip = target.to_u64()
+            },
+            .OpJumpIfFalse(target) => {
+                let v = vm.pop()
+                let is_false = match v {
+                    .Bool(false) => true,
+                    _ => false,
+                }
+                if is_false {
+                    vm.frames[fidx].ip = target.to_u64()
+                }
+            },
+            .OpJumpIfTrue(target) => {
+                let v = vm.pop()
+                let is_true = match v {
+                    .Bool(true) => true,
+                    _ => false,
+                }
+                if is_true {
+                    vm.frames[fidx].ip = target.to_u64()
+                }
+            },
+            .OpFormatStr => {
+                let v = vm.pop()
+                let s = vm.format_value(v)
+                let sv = vm.alloc_str(s)
+                vm.stack.push(sv)
+            },
+            .OpConcat(count) => {
+                let n = count.to_u64()
+                let start = vm.stack.len() - n
+                let out = ""
+                for i in start..vm.stack.len() {
+                    out.push(vm.format_value(vm.stack[i]))
+                }
+                vm.stack.truncate(start)
+                let sv = vm.alloc_str(out)
+                vm.stack.push(sv)
+            },
+            .OpAssertTrue(msg_const) => {
+                let v = vm.pop()
+                let ok = match v {
+                    .Bool(true) => true,
+                    _ => false,
+                }
+                if !ok {
+                    break .Trapped(vm.const_str(msg_const))
+                }
+            },
+            .OpAssertFail(msg_const) => {
+                break .Trapped(vm.const_str(msg_const))
+            },
+            .OpGetProp(prop_const) => {
+                let target_v = vm.pop()
+                let prop = vm.const_str(prop_const)
+                let val = vm.get_web_prop(target_v, prop)
+                vm.stack.push(val)
+            },
+            .OpMakeVNode(attr_count) => {
+                let children_v = vm.pop()
+                let ac = attr_count.to_u64()
+                let start = vm.stack.len() - (ac * 2)
+                let vattrs: Vec<VNodeAttr> = []
+                let k: u64 = 0
+                while k < ac {
+                    let nk = vm.stack[start + (k * 2)]
+                    let vk = vm.stack[start + (k * 2) + 1]
+                    let aname = vm.format_value(nk)
+                    vattrs.push(VNodeAttr { name: aname, val: vk })
+                    k = k + 1
+                }
+                vm.stack.truncate(start)
+                let tag_v = vm.pop()
+                let tag = vm.format_value(tag_v)
+                let child_ids: Vec<u32> = []
+                if children_v is .List(lid) {
+                    let raw_children = vm.list_to_vec(lid)
+                    for ci in 0..raw_children.len() {
+                        vm.normalize_vnode_child_into(raw_children[ci], mut child_ids)
+                    }
+                }
+                let vid = if tag == "#fragment" {
+                    vm.alloc_vnode(.Fragment(child_ids))
+                } else {
+                    vm.alloc_vnode(.Element { tag, attrs: vattrs, children: child_ids })
+                }
+                vm.stack.push(.VNode(vid))
+            },
+        }
+    }
+}
+
+pub fn Vm.run_function(
+    mut vm: Vm,
+    fn_id: u32,
+) -> VmOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    vm.stack.clear()
+    vm.frames.clear()
+    vm.try_frames.clear()
+    vm.providers.clear()
+    vm.push_call_frame(fn_id, .None, [])
+    match vm.run_loop(0) {
+        .Done(v) => .Ok(v),
+        .Failed(err_val) => .Failed(vm.format_value(err_val)),
+        .Trapped(msg) => .Trapped(msg),
+        .Continue => .Ok(.Nil),
+    }
+}

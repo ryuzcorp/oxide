@@ -1,0 +1,4032 @@
+namespace oxide
+
+priv struct ModScope {
+    own_types: Map<str, str>,
+    own_effects: Map<str, EffectDef>,
+    own_fns: Map<str, FnScheme>,
+    imported_mods: Map<str, u32>,
+    imported_builtins: Map<str, str>,
+    imported_npm: Map<str, str>,
+}
+
+priv fn ModScope.new() -> ModScope {
+    ModScope {
+        own_types: Map.new<str, str>(),
+        own_effects: Map.new<str, EffectDef>(),
+        own_fns: Map.new<str, FnScheme>(),
+        imported_mods: Map.new<str, u32>(),
+        imported_builtins: Map.new<str, str>(),
+        imported_npm: Map.new<str, str>(),
+    }
+}
+
+priv struct LocalBind {
+    name: str,
+    ty: Ty,
+}
+
+priv struct FnContext {
+    label: str,
+    is_test: bool,
+    ambient_needs: Vec<str>,
+    provided_needs: Vec<str>,
+    ambient_fails: Vec<Ty>,
+    allow_any_fails: bool,
+    try_depth: u32,
+    try_caught_fails: Vec<Ty>,
+}
+
+priv struct CheckResult {
+    ty: Ty,
+    direct_fails: FailsRow,
+    was_polymorphic_call: bool,
+}
+
+priv struct Checker {
+    sm: SourceMap,
+    inf: InferTable,
+    dts: DtsRegistry,
+    mod_scopes: Vec<ModScope>,
+    type_defs: Map<str, TypeDef>,
+    refinements: Map<str, RefinementDef>,
+    effect_defs: Map<str, EffectDef>,
+    builtin_fns: Map<str, FnScheme>,
+    call_resolutions: Map<u32, ResolvedCall>,
+    ident_resolutions: Map<u32, ResolvedIdent>,
+    jsx_resolutions: Map<u32, ResolvedJsx>,
+    field_resolutions: Map<u32, ResolvedField>,
+    pipe_prepend_first_arg: Map<u32, bool>,
+    propagate_is_result: Map<u32, bool>,
+    int_div_exprs: Map<u32, bool>,
+    diags: Vec<Diagnostic>,
+}
+
+priv fn Checker.err(mut ck: Checker, code: str, span: Span, msg: str, hint: str) {
+    ck.diags.push(make_error(ck.sm, code, span, msg, hint))
+}
+
+priv fn make_simple_scheme(
+    name: str,
+    move type_vars: Vec<str>,
+    move needs_vars: Vec<str>,
+    move fails_vars: Vec<str>,
+    move params: Vec<Ty>,
+    move ret: Ty,
+    move needs_row: NeedsRow,
+    move fails_row: FailsRow,
+) -> FnScheme {
+    let pnames: Vec<str> = []
+    for i in 0..params.len() {
+        pnames.push("arg${i}")
+    }
+    FnScheme {
+        mod_idx: .None,
+        name: name.clone(),
+        is_pub: true,
+        type_vars,
+        needs_vars,
+        fails_vars,
+        param_names: pnames,
+        params,
+        ret,
+        needs_row,
+        fails_row,
+        span: Span.empty(),
+    }
+}
+
+priv fn ty_option(move inner: Ty) -> Ty {
+    .Named { type_key: "Option", display_name: "Option", args: [move inner] }
+}
+
+priv fn ty_result(move ok_ty: Ty, move err_ty: Ty) -> Ty {
+    .Named { type_key: "Result", display_name: "Result", args: [move ok_ty, move err_ty] }
+}
+
+priv fn ty_named_simple(key: str) -> Ty {
+    .Named { type_key: key.clone(), display_name: key.clone(), args: [] }
+}
+
+priv fn register_prelude(mut ck: Checker) {
+    // Prelude sum types: Option(a), Result(a, e), IoError, ParseError, HttpError
+    ck.type_defs.insert(
+        "Option",
+        TypeDef {
+            key: "Option",
+            name: "Option",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: ["a"],
+            variants: [
+                VariantDef { name: "Some", field_types: [.Skolem("a")], span: Span.empty() },
+                VariantDef { name: "None", field_types: [], span: Span.empty() },
+            ],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+
+    ck.type_defs.insert(
+        "Result",
+        TypeDef {
+            key: "Result",
+            name: "Result",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: ["a", "e"],
+            variants: [
+                VariantDef { name: "Ok", field_types: [.Skolem("a")], span: Span.empty() },
+                VariantDef { name: "Err", field_types: [.Skolem("e")], span: Span.empty() },
+            ],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+
+    ck.type_defs.insert(
+        "IoError",
+        TypeDef {
+            key: "IoError",
+            name: "IoError",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: [],
+            variants: [
+                VariantDef { name: "IoError", field_types: [.Str], span: Span.empty() },
+            ],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+
+    ck.type_defs.insert(
+        "ParseError",
+        TypeDef {
+            key: "ParseError",
+            name: "ParseError",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: [],
+            variants: [
+                VariantDef { name: "ParseError", field_types: [.Str], span: Span.empty() },
+            ],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+
+    ck.type_defs.insert(
+        "HttpError",
+        TypeDef {
+            key: "HttpError",
+            name: "HttpError",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: [],
+            variants: [
+                VariantDef { name: "HttpError", field_types: [.Str], span: Span.empty() },
+            ],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+
+    // Standard host effects: Console, Fs, Clock, Env, Http
+    ck.effect_defs.insert(
+        "Console",
+        EffectDef {
+            name: "Console",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "print", param_names: ["msg"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "write", param_names: ["msg"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "eprint", param_names: ["msg"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "read_line", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Fs",
+        EffectDef {
+            name: "Fs",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig {
+                    name: "read_text",
+                    param_names: ["path"],
+                    param_types: [.Str],
+                    ret_ty: .Str,
+                    fails_row: FailsRow { errors: [ty_named_simple("IoError")], row_var: .None },
+                    span: Span.empty(),
+                },
+                EffectOpSig {
+                    name: "write_text",
+                    param_names: ["path", "content"],
+                    param_types: [.Str, .Str],
+                    ret_ty: .Nil,
+                    fails_row: FailsRow { errors: [ty_named_simple("IoError")], row_var: .None },
+                    span: Span.empty(),
+                },
+                EffectOpSig {
+                    name: "exists",
+                    param_names: ["path"],
+                    param_types: [.Str],
+                    ret_ty: .Bool,
+                    fails_row: FailsRow.empty(),
+                    span: Span.empty(),
+                },
+                EffectOpSig {
+                    name: "list_dir",
+                    param_names: ["path"],
+                    param_types: [.Str],
+                    ret_ty: .List(Box.new(.Str)),
+                    fails_row: FailsRow { errors: [ty_named_simple("IoError")], row_var: .None },
+                    span: Span.empty(),
+                },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Clock",
+        EffectDef {
+            name: "Clock",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "now_ms", param_names: [], param_types: [], ret_ty: .Int, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "monotonic_ns", param_names: [], param_types: [], ret_ty: .Int, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Env",
+        EffectDef {
+            name: "Env",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "get", param_names: ["key"], param_types: [.Str], ret_ty: ty_option(.Str), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "args", param_names: [], param_types: [], ret_ty: .List(Box.new(.Str)), fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Http",
+        EffectDef {
+            name: "Http",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig {
+                    name: "get",
+                    param_names: ["url"],
+                    param_types: [.Str],
+                    ret_ty: .Str,
+                    fails_row: FailsRow { errors: [ty_named_simple("HttpError")], row_var: .None },
+                    span: Span.empty(),
+                },
+                EffectOpSig {
+                    name: "post",
+                    param_names: ["url", "body"],
+                    param_types: [.Str, .Str],
+                    ret_ty: .Str,
+                    fails_row: FailsRow { errors: [ty_named_simple("HttpError")], row_var: .None },
+                    span: Span.empty(),
+                },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    // Web & Frontend opaque/value types: VNode, Html (= VNode), Element, Event, URL, URLSearchParams, Response, JsonValue
+    let opaque_web_types = ["VNode", "Element", "Event", "URL", "URLSearchParams", "Response"]
+    for i in 0..opaque_web_types.len() {
+        let wname = opaque_web_types[i]
+        ck.type_defs.insert(
+            wname.clone(),
+            TypeDef {
+                key: wname.clone(),
+                name: wname.clone(),
+                mod_idx: .None,
+                is_pub: true,
+                type_params: [],
+                variants: [],
+                alias_target: .None,
+                is_refined: false,
+                span: Span.empty(),
+            },
+        )
+    }
+    ck.type_defs.insert(
+        "Html",
+        TypeDef {
+            key: "Html",
+            name: "Html",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: [],
+            variants: [],
+            alias_target: .Some(ty_named_simple("VNode")),
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+    ck.type_defs.insert(
+        "JsonValue",
+        TypeDef {
+            key: "JsonValue",
+            name: "JsonValue",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: [],
+            variants: [
+                VariantDef { name: "JsonNull", field_types: [], span: Span.empty() },
+                VariantDef { name: "JsonBool", field_types: [.Bool], span: Span.empty() },
+                VariantDef { name: "JsonNumber", field_types: [.Float], span: Span.empty() },
+                VariantDef { name: "JsonString", field_types: [.Str], span: Span.empty() },
+                VariantDef { name: "JsonArray", field_types: [.List(Box.new(ty_named_simple("JsonValue")))], span: Span.empty() },
+                VariantDef { name: "JsonObject", field_types: [.Map(Box.new(.Str), Box.new(ty_named_simple("JsonValue")))], span: Span.empty() },
+            ],
+            alias_target: .None,
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
+
+    // Browser / Web capabilities: Location, Dom, Storage, History, Navigator, Window, Fetch
+    ck.effect_defs.insert(
+        "Location",
+        EffectDef {
+            name: "Location",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "href", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "origin", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "protocol", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "host", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "hostname", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "port", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "pathname", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "search", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "hash", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "url", param_names: [], param_types: [], ret_ty: ty_option(ty_named_simple("URL")), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "search_param", param_names: ["key"], param_types: [.Str], ret_ty: ty_option(.Str), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "assign", param_names: ["url"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "replace", param_names: ["url"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "reload", param_names: [], param_types: [], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Dom",
+        EffectDef {
+            name: "Dom",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "mount", param_names: ["selector", "view"], param_types: [.Str, ty_named_simple("VNode")], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "title", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "set_title", param_names: ["title"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "query_selector", param_names: ["selector"], param_types: [.Str], ret_ty: ty_option(ty_named_simple("Element")), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "get_element_by_id", param_names: ["id"], param_types: [.Str], ret_ty: ty_option(ty_named_simple("Element")), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "text_content", param_names: ["el"], param_types: [ty_named_simple("Element")], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "set_text_content", param_names: ["el", "text"], param_types: [ty_named_simple("Element"), .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "get_attribute", param_names: ["el", "name"], param_types: [ty_named_simple("Element"), .Str], ret_ty: ty_option(.Str), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "set_attribute", param_names: ["el", "name", "val"], param_types: [ty_named_simple("Element"), .Str, .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "value", param_names: ["el"], param_types: [ty_named_simple("Element")], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "set_value", param_names: ["el", "val"], param_types: [ty_named_simple("Element"), .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "focus", param_names: ["el"], param_types: [ty_named_simple("Element")], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "prevent_default", param_names: ["ev"], param_types: [ty_named_simple("Event")], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "stop_propagation", param_names: ["ev"], param_types: [ty_named_simple("Event")], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Storage",
+        EffectDef {
+            name: "Storage",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "get", param_names: ["key"], param_types: [.Str], ret_ty: ty_option(.Str), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "set", param_names: ["key", "val"], param_types: [.Str, .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "remove", param_names: ["key"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "clear", param_names: [], param_types: [], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "session_get", param_names: ["key"], param_types: [.Str], ret_ty: ty_option(.Str), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "session_set", param_names: ["key", "val"], param_types: [.Str, .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "session_remove", param_names: ["key"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "session_clear", param_names: [], param_types: [], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "History",
+        EffectDef {
+            name: "History",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "push_state", param_names: ["url"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "replace_state", param_names: ["url"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "back", param_names: [], param_types: [], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "forward", param_names: [], param_types: [], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Navigator",
+        EffectDef {
+            name: "Navigator",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "user_agent", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "language", param_names: [], param_types: [], ret_ty: .Str, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "on_line", param_names: [], param_types: [], ret_ty: .Bool, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "clipboard_write", param_names: ["text"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Window",
+        EffectDef {
+            name: "Window",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "inner_width", param_names: [], param_types: [], ret_ty: .Int, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "inner_height", param_names: [], param_types: [], ret_ty: .Int, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "scroll_to", param_names: ["x", "y"], param_types: [.Int, .Int], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "alert", param_names: ["msg"], param_types: [.Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "confirm", param_names: ["msg"], param_types: [.Str], ret_ty: .Bool, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "prompt", param_names: ["msg"], param_types: [.Str], ret_ty: ty_option(.Str), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig {
+                    name: "set_timeout",
+                    param_names: ["ms", "cb"],
+                    param_types: [.Int, .Fn { params: [], ret: Box.new(.Nil), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }],
+                    ret_ty: .Int,
+                    fails_row: FailsRow.empty(),
+                    span: Span.empty(),
+                },
+                EffectOpSig { name: "clear_timeout", param_names: ["id"], param_types: [.Int], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig {
+                    name: "request_animation_frame",
+                    param_names: ["cb"],
+                    param_types: [.Fn { params: [.Float], ret: Box.new(.Nil), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }],
+                    ret_ty: .Int,
+                    fails_row: FailsRow.empty(),
+                    span: Span.empty(),
+                },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Fetch",
+        EffectDef {
+            name: "Fetch",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig {
+                    name: "get",
+                    param_names: ["url"],
+                    param_types: [.Str],
+                    ret_ty: ty_named_simple("Response"),
+                    fails_row: FailsRow { errors: [ty_named_simple("HttpError")], row_var: .None },
+                    span: Span.empty(),
+                },
+                EffectOpSig {
+                    name: "post_json",
+                    param_names: ["url", "body"],
+                    param_types: [.Str, .Str],
+                    ret_ty: ty_named_simple("Response"),
+                    fails_row: FailsRow { errors: [ty_named_simple("HttpError")], row_var: .None },
+                    span: Span.empty(),
+                },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Web",
+        EffectDef {
+            name: "Web",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [],
+            span: Span.empty(),
+        },
+    )
+
+    // Built-in pure module functions
+    let add_pure = fn_add_pure(mut ck)
+    let _ = add_pure
+}
+
+priv fn reg_builtin(
+    mut ck: Checker,
+    name: str,
+    move tvs: Vec<str>,
+    move nvs: Vec<str>,
+    move fvs: Vec<str>,
+    move params: Vec<Ty>,
+    move ret: Ty,
+    move nr: NeedsRow,
+    move fr: FailsRow,
+) {
+    ck.builtin_fns.insert(
+        name.clone(),
+        make_simple_scheme(name, move tvs, move nvs, move fvs, move params, move ret, move nr, move fr),
+    )
+}
+
+priv fn fn_add_pure(mut ck: Checker) -> u32 {
+    // int.*
+    reg_builtin(mut ck, "int.to_float", [], [], [], [.Int], .Float, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.to_string", [], [], [], [.Int], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.parse", [], [], [], [.Str], ty_option(.Int), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.checked_div", [], [], [], [.Int, .Int], ty_option(.Int), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.checked_mod", [], [], [], [.Int, .Int], ty_option(.Int), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.abs", [], [], [], [.Int], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.min", [], [], [], [.Int, .Int], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "int.max", [], [], [], [.Int, .Int], .Int, NeedsRow.empty(), FailsRow.empty())
+
+    // float.*
+    reg_builtin(mut ck, "float.round", [], [], [], [.Float], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "float.floor", [], [], [], [.Float], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "float.ceil", [], [], [], [.Float], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "float.to_int", [], [], [], [.Float], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "float.to_string", [], [], [], [.Float], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "float.parse", [], [], [], [.Str], ty_option(.Float), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "float.abs", [], [], [], [.Float], .Float, NeedsRow.empty(), FailsRow.empty())
+
+    // string.*
+    reg_builtin(mut ck, "string.len", [], [], [], [.Str], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.byte_len", [], [], [], [.Str], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.to_graphemes", [], [], [], [.Str], .List(Box.new(.Str)), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.slice", [], [], [], [.Str, .Int, .Int], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.bytes", [], [], [], [.Str], .List(Box.new(.Int)), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.from_bytes", [], [], [], [.List(Box.new(.Int))], ty_option(.Str), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.trim", [], [], [], [.Str], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.split", [], [], [], [.Str, .Str], .List(Box.new(.Str)), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.join", [], [], [], [.List(Box.new(.Str)), .Str], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.contains", [], [], [], [.Str, .Str], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.starts_with", [], [], [], [.Str, .Str], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.ends_with", [], [], [], [.Str, .Str], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.replace", [], [], [], [.Str, .Str, .Str], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.concat", [], [], [], [.Str, .Str], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.to_upper", [], [], [], [.Str], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "string.to_lower", [], [], [], [.Str], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    // list.*
+    reg_builtin(mut ck, "list.len", ["a"], [], [], [.List(Box.new(.Skolem("a")))], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.is_empty", ["a"], [], [], [.List(Box.new(.Skolem("a")))], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.head", ["a"], [], [], [.List(Box.new(.Skolem("a")))], ty_option(.Skolem("a")), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.tail", ["a"], [], [], [.List(Box.new(.Skolem("a")))], ty_option(.List(Box.new(.Skolem("a")))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.get", ["a"], [], [], [.List(Box.new(.Skolem("a"))), .Int], ty_option(.Skolem("a")), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.reverse", ["a"], [], [], [.List(Box.new(.Skolem("a")))], .List(Box.new(.Skolem("a"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.append", ["a"], [], [], [.List(Box.new(.Skolem("a"))), .List(Box.new(.Skolem("a")))], .List(Box.new(.Skolem("a"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.contains", ["a"], [], [], [.List(Box.new(.Skolem("a"))), .Skolem("a")], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "list.range", [], [], [], [.Int, .Int], .List(Box.new(.Int)), NeedsRow.empty(), FailsRow.empty())
+
+    let eff_e = NeedsRow { effects: ["'e"], row_var: .None }
+    let fail_err = FailsRow { errors: [.Skolem("'err")], row_var: .None }
+    reg_builtin(
+        mut ck,
+        "list.map",
+        ["a", "b"],
+        ["e"],
+        ["err"],
+        [
+            .List(Box.new(.Skolem("a"))),
+            .Fn { params: [.Skolem("a")], ret: Box.new(.Skolem("b")), needs_row: eff_e.clone(), fails_row: fail_err.clone() },
+        ],
+        .List(Box.new(.Skolem("b"))),
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+    reg_builtin(
+        mut ck,
+        "list.filter",
+        ["a"],
+        ["e"],
+        ["err"],
+        [
+            .List(Box.new(.Skolem("a"))),
+            .Fn { params: [.Skolem("a")], ret: Box.new(.Bool), needs_row: eff_e.clone(), fails_row: fail_err.clone() },
+        ],
+        .List(Box.new(.Skolem("a"))),
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+    reg_builtin(
+        mut ck,
+        "list.fold",
+        ["a", "b"],
+        ["e"],
+        ["err"],
+        [
+            .List(Box.new(.Skolem("a"))),
+            .Skolem("b"),
+            .Fn { params: [.Skolem("b"), .Skolem("a")], ret: Box.new(.Skolem("b")), needs_row: eff_e.clone(), fails_row: fail_err.clone() },
+        ],
+        .Skolem("b"),
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+    reg_builtin(
+        mut ck,
+        "list.each",
+        ["a"],
+        ["e"],
+        ["err"],
+        [
+            .List(Box.new(.Skolem("a"))),
+            .Fn { params: [.Skolem("a")], ret: Box.new(.Nil), needs_row: eff_e.clone(), fails_row: fail_err.clone() },
+        ],
+        .Nil,
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+
+    // option.*
+    reg_builtin(mut ck, "option.unwrap_or", ["a"], [], [], [ty_option(.Skolem("a")), .Skolem("a")], .Skolem("a"), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "option.is_some", ["a"], [], [], [ty_option(.Skolem("a"))], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "option.is_none", ["a"], [], [], [ty_option(.Skolem("a"))], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(
+        mut ck,
+        "option.map",
+        ["a", "b"],
+        ["e"],
+        ["err"],
+        [
+            ty_option(.Skolem("a")),
+            .Fn { params: [.Skolem("a")], ret: Box.new(.Skolem("b")), needs_row: eff_e.clone(), fails_row: fail_err.clone() },
+        ],
+        ty_option(.Skolem("b")),
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+
+    // map.*
+    reg_builtin(mut ck, "map.new", ["k", "v"], [], [], [], .Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.empty", ["k", "v"], [], [], [], .Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.get", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), .Skolem("k")], ty_option(.Skolem("v")), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.insert", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), .Skolem("k"), .Skolem("v")], .Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.remove", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), .Skolem("k")], .Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.contains", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v"))), .Skolem("k")], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.size", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v")))], .Int, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.keys", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v")))], .List(Box.new(.Skolem("k"))), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "map.values", ["k", "v"], [], [], [.Map(Box.new(.Skolem("k")), Box.new(.Skolem("v")))], .List(Box.new(.Skolem("v"))), NeedsRow.empty(), FailsRow.empty())
+
+    // Built-in deterministic mock providers
+    reg_builtin(mut ck, "FakeEnv.empty", [], [], [], [], .Handler { effect_name: "Env" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeEnv.single", [], [], [], [.Str, .Str], .Handler { effect_name: "Env" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeEnv.from_map", [], [], [], [.Map(Box.new(.Str), Box.new(.Str))], .Handler { effect_name: "Env" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "BufferConsole.new", [], [], [], [], .Handler { effect_name: "Console" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "BufferConsole.with_inputs", [], [], [], [.List(Box.new(.Str))], .Handler { effect_name: "Console" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeClock.fixed", [], [], [], [.Int], .Handler { effect_name: "Clock" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "MemFs.empty", [], [], [], [], .Handler { effect_name: "Fs" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "MemFs.single", [], [], [], [.Str, .Str], .Handler { effect_name: "Fs" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "MemFs.from_map", [], [], [], [.Map(Box.new(.Str), Box.new(.Str))], .Handler { effect_name: "Fs" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeHttp.fixed", [], [], [], [.Str], .Handler { effect_name: "Http" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeHttp.from_map", [], [], [], [.Map(Box.new(.Str), Box.new(.Str))], .Handler { effect_name: "Http" }, NeedsRow.empty(), FailsRow.empty())
+
+    // Pure Web APIs: URL, URLSearchParams, Response, html, json, uri
+    let url_ty = ty_named_simple("URL")
+    let usp_ty = ty_named_simple("URLSearchParams")
+    let vnode_ty = ty_named_simple("VNode")
+    let resp_ty = ty_named_simple("Response")
+    let jval_ty = ty_named_simple("JsonValue")
+
+    reg_builtin(mut ck, "URL.parse", [], [], [], [.Str], ty_option(url_ty.clone()), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.new", [], [], [], [.Str], ty_option(url_ty.clone()), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.parse_with_base", [], [], [], [.Str, .Str], ty_option(url_ty.clone()), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.search_param", [], [], [], [url_ty.clone(), .Str], ty_option(.Str), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.with_pathname", [], [], [], [url_ty.clone(), .Str], url_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.with_search_param", [], [], [], [url_ty.clone(), .Str, .Str], url_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.with_hash", [], [], [], [url_ty.clone(), .Str], url_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URL.to_string", [], [], [], [url_ty], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    reg_builtin(mut ck, "URLSearchParams.new", [], [], [], [], usp_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.parse", [], [], [], [.Str], usp_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.get", [], [], [], [usp_ty.clone(), .Str], ty_option(.Str), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.get_all", [], [], [], [usp_ty.clone(), .Str], .List(Box.new(.Str)), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.has", [], [], [], [usp_ty.clone(), .Str], .Bool, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.set", [], [], [], [usp_ty.clone(), .Str, .Str], usp_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.append", [], [], [], [usp_ty.clone(), .Str, .Str], usp_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.delete", [], [], [], [usp_ty.clone(), .Str], usp_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "URLSearchParams.to_string", [], [], [], [usp_ty], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    reg_builtin(mut ck, "Response.header", [], [], [], [resp_ty, .Str], ty_option(.Str), NeedsRow.empty(), FailsRow.empty())
+
+    reg_builtin(mut ck, "html.text", [], [], [], [.Str], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "html.none", [], [], [], [], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "html.fragment", [], [], [], [.List(Box.new(vnode_ty.clone()))], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "html.render_to_string", [], [], [], [vnode_ty], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    reg_builtin(mut ck, "json.parse", [], [], [], [.Str], ty_option(jval_ty.clone()), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "json.stringify", [], [], [], [jval_ty], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    reg_builtin(mut ck, "uri.encode_component", [], [], [], [.Str], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "uri.decode_component", [], [], [], [.Str], ty_option(.Str), NeedsRow.empty(), FailsRow.empty())
+
+    // Deterministic Web mock constructors
+    reg_builtin(mut ck, "FakeLocation.at", [], [], [], [.Str], .Handler { effect_name: "Location" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeDom.new", [], [], [], [], .Handler { effect_name: "Dom" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeStorage.empty", [], [], [], [], .Handler { effect_name: "Storage" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeStorage.from_map", [], [], [], [.Map(Box.new(.Str), Box.new(.Str))], .Handler { effect_name: "Storage" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeHistory.new", [], [], [], [], .Handler { effect_name: "History" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeNavigator.new", [], [], [], [], .Handler { effect_name: "Navigator" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeWindow.new", [], [], [], [], .Handler { effect_name: "Window" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "FakeFetch.fixed", [], [], [], [.Int, .Str], .Handler { effect_name: "Fetch" }, NeedsRow.empty(), FailsRow.empty())
+    0
+}
+
+priv fn builtin_mock_effect_name(name: str) -> Option<str> {
+    if name == "FakeEnv" { return .Some("Env") }
+    if name == "BufferConsole" { return .Some("Console") }
+    if name == "FakeClock" { return .Some("Clock") }
+    if name == "MemFs" { return .Some("Fs") }
+    if name == "FakeHttp" { return .Some("Http") }
+    if name == "FakeLocation" { return .Some("Location") }
+    if name == "FakeDom" { return .Some("Dom") }
+    if name == "FakeStorage" { return .Some("Storage") }
+    if name == "FakeHistory" { return .Some("History") }
+    if name == "FakeNavigator" { return .Some("Navigator") }
+    if name == "FakeWindow" { return .Some("Window") }
+    if name == "FakeFetch" { return .Some("Fetch") }
+    if name == "FakeWeb" { return .Some("Web") }
+    .None
+}
+
+priv fn lowercase_web_effect_alias(mod_name: str, field_name: str) -> Option<(str, str)> {
+    if mod_name == "location" { return .Some(("Location", field_name.clone())) }
+    if mod_name == "document" { return .Some(("Dom", field_name.clone())) }
+    if mod_name == "local_storage" { return .Some(("Storage", field_name.clone())) }
+    if mod_name == "session_storage" { return .Some(("Storage", "session_${field_name}")) }
+    if mod_name == "history" { return .Some(("History", field_name.clone())) }
+    if mod_name == "navigator" { return .Some(("Navigator", field_name.clone())) }
+    if mod_name == "window" { return .Some(("Window", field_name.clone())) }
+    if mod_name == "fetch" { return .Some(("Fetch", field_name.clone())) }
+    .None
+}
+
+priv fn web_type_property(type_key: str, prop: str) -> Option<Ty> {
+    if type_key == "URL" {
+        if prop == "href" || prop == "origin" || prop == "protocol" || prop == "host"
+            || prop == "hostname" || prop == "port" || prop == "pathname" || prop == "search" || prop == "hash"
+        {
+            return .Some(.Str)
+        }
+        if prop == "search_params" {
+            return .Some(ty_named_simple("URLSearchParams"))
+        }
+    }
+    if type_key == "Event" {
+        if prop == "event_type" || prop == "value" || prop == "key" {
+            return .Some(.Str)
+        }
+        if prop == "checked" {
+            return .Some(.Bool)
+        }
+        if prop == "client_x" || prop == "client_y" {
+            return .Some(.Int)
+        }
+    }
+    if type_key == "Response" {
+        if prop == "status" {
+            return .Some(.Int)
+        }
+        if prop == "ok" {
+            return .Some(.Bool)
+        }
+        if prop == "status_text" || prop == "url" || prop == "body" {
+            return .Some(.Str)
+        }
+    }
+    .None
+}
+
+priv fn collect_type_expr_vars(te: TypeExpr, mut tvs: Vec<str>, mut nvs: Vec<str>, mut fvs: Vec<str>) {
+    match te.kind {
+        .Var(v) => push_unique_str(mut tvs, v),
+        .Named { args, .. } => {
+            for i in 0..args.len() {
+                collect_type_expr_vars(args[i], mut tvs, mut nvs, mut fvs)
+            }
+        },
+        .Fn { params, ret, effects } => {
+            for i in 0..params.len() {
+                collect_type_expr_vars(params[i], mut tvs, mut nvs, mut fvs)
+            }
+            collect_type_expr_vars(ret.view(), mut tvs, mut nvs, mut fvs)
+            collect_effect_clause_vars(effects, mut tvs, mut nvs, mut fvs)
+        },
+    }
+}
+
+priv fn collect_effect_clause_vars(ec: EffectClause, mut tvs: Vec<str>, mut nvs: Vec<str>, mut fvs: Vec<str>) {
+    match ec.needs_set {
+        .Var { name, .. } => push_unique_str(mut nvs, name),
+        .List { items, .. } => {
+            for i in 0..items.len() {
+                if items[i].kind is .Var(v) {
+                    push_unique_str(mut nvs, v)
+                }
+            }
+        },
+        .Empty => {},
+    }
+    match ec.fails_set {
+        .Var { name, .. } => push_unique_str(mut fvs, name),
+        .List { items, .. } => {
+            for i in 0..items.len() {
+                match items[i].kind {
+                    .Var(v) => push_unique_str(mut fvs, v),
+                    _ => collect_type_expr_vars(items[i], mut tvs, mut nvs, mut fvs),
+                }
+            }
+        },
+        .Empty => {},
+    }
+}
+
+priv fn Checker.resolve_type_key(mut ck: Checker, mod_idx: u32, module_alias: Option<str>, name: str, span: Span) -> Option<str> {
+    let m = mod_idx.to_u64()
+    if module_alias is .Some(alias) {
+        if ck.mod_scopes[m].imported_mods.get_cloned(alias) is .Some(target_m) {
+            if ck.mod_scopes[target_m.to_u64()].own_types.get_cloned(name) is .Some(tkey) {
+                if ck.type_defs.get_view(tkey) is .Some(td) {
+                    if !td.is_pub {
+                        ck.err(
+                            "E0204",
+                            span,
+                            "Type '${alias}.${name}' is private",
+                            "Mark 'type ${name}' with 'pub' to export it",
+                        )
+                    }
+                }
+                return .Some(tkey)
+            }
+            ck.err("E0203", span, "Unknown type '${alias}.${name}'", "Check the spelling of '${name}' in module '${alias}'")
+            return .None
+        }
+        if ck.mod_scopes[m].imported_npm.contains(alias) {
+            return .None
+        }
+        ck.err("E0203", span, "Unknown module '${alias}'", "Add 'import ${alias}' at the top of the file")
+        return .None
+    }
+
+    // 1. Own module types
+    if ck.mod_scopes[m].own_types.get_cloned(name) is .Some(tkey) {
+        return .Some(tkey)
+    }
+    // 2. Imported modules' public types
+    let imp_keys = ck.mod_scopes[m].imported_mods.keys_view()
+    for i in 0..imp_keys.len() {
+        let alias = imp_keys[i]
+        if ck.mod_scopes[m].imported_mods.get_cloned(alias) is .Some(target_m) {
+            if ck.mod_scopes[target_m.to_u64()].own_types.get_cloned(name) is .Some(tkey) {
+                if ck.type_defs.get_view(tkey) is .Some(td) {
+                    if td.is_pub {
+                        return .Some(tkey)
+                    }
+                }
+            }
+        }
+    }
+    // 3. Prelude types
+    if ck.type_defs.contains(name) {
+        return .Some(name.clone())
+    }
+    .None
+}
+
+priv fn Checker.lookup_effect(ck: Checker, mod_idx: u32, name: str) -> Option<EffectDef> {
+    let m = mod_idx.to_u64()
+    if ck.mod_scopes[m].own_effects.get_cloned(name) is .Some(ed) {
+        return .Some(ed)
+    }
+    let imp_keys = ck.mod_scopes[m].imported_mods.keys_view()
+    for i in 0..imp_keys.len() {
+        let alias = imp_keys[i]
+        if ck.mod_scopes[m].imported_mods.get_cloned(alias) is .Some(target_m) {
+            if ck.mod_scopes[target_m.to_u64()].own_effects.get_cloned(name) is .Some(ed) {
+                if ed.is_pub {
+                    return .Some(ed)
+                }
+            }
+        }
+    }
+    ck.effect_defs.get_cloned(name)
+}
+
+priv fn Checker.lower_needs_set(mut ck: Checker, mod_idx: u32, ns: EffectSet, allowed_nvs: [str]) -> NeedsRow {
+    match ns {
+        .Empty => NeedsRow.empty(),
+        .Var { name, span } => {
+            let ok = false
+            for i in 0..allowed_nvs.len() {
+                if allowed_nvs[i] == name { ok = true }
+            }
+            if !ok {
+                ck.err("E0401", span, "Undeclared effect variable '${name}'", "Declare '${name}' on a callback parameter or use a concrete effect like 'needs { Console }'")
+            }
+            NeedsRow { effects: ["'${name}"], row_var: .None }
+        },
+        .List { items, .. } => {
+            let effs: Vec<str> = []
+            for i in 0..items.len() {
+                match items[i].kind {
+                    .Named { name, args, .. } => {
+                        if args.len() > 0 {
+                            ck.err("E0401", items[i].span, "Effect '${name}' does not take type arguments", "Write '${name}' without type arguments")
+                        }
+                        if ck.lookup_effect(mod_idx, name) is .None {
+                            ck.err(
+                                "E0401",
+                                items[i].span,
+                                "Unknown effect '${name}' in 'needs' clause",
+                                "Declare 'effect ${name} { ... }' or use a standard capability (Console, Fs, Clock, Env, Http)",
+                            )
+                        }
+                        push_unique_str(mut effs, name)
+                    },
+                    .Var(v) => {
+                        push_unique_str(mut effs, "'${v}")
+                    },
+                    _ => {
+                        ck.err("E0401", items[i].span, "Expected effect name in 'needs' clause", "Write an effect name like 'Console' or 'Fs'")
+                    },
+                }
+            }
+            NeedsRow { effects: effs, row_var: .None }
+        },
+    }
+}
+
+priv fn Checker.lower_fails_set(mut ck: Checker, mod_idx: u32, fs: EffectSet, allowed_tvs: [str], allowed_fvs: [str]) -> FailsRow {
+    match fs {
+        .Empty => FailsRow.empty(),
+        .Var { name, span } => {
+            let ok = false
+            for i in 0..allowed_fvs.len() {
+                if allowed_fvs[i] == name { ok = true }
+            }
+            if !ok {
+                ck.err("E0401", span, "Undeclared failure variable '${name}'", "Use 'fails { ErrorType }' or bind '${name}' on a callback parameter")
+            }
+            FailsRow { errors: [.Skolem("'${name}")], row_var: .None }
+        },
+        .List { items, .. } => {
+            let errs: Vec<Ty> = []
+            for i in 0..items.len() {
+                match items[i].kind {
+                    .Var(v) => {
+                        push_unique_ty(ck.inf, mut errs, .Skolem("'${v}"))
+                    },
+                    _ => {
+                        let t = ck.lower_type_expr(mod_idx, items[i], allowed_tvs, [], allowed_fvs)
+                        push_unique_ty(ck.inf, mut errs, move t)
+                    },
+                }
+            }
+            FailsRow { errors: errs, row_var: .None }
+        },
+    }
+}
+
+priv fn Checker.lower_type_expr(
+    mut ck: Checker,
+    mod_idx: u32,
+    te: TypeExpr,
+    allowed_tvs: [str],
+    allowed_nvs: [str],
+    allowed_fvs: [str],
+) -> Ty {
+    match te.kind {
+        .Var(v) => {
+            for i in 0..allowed_tvs.len() {
+                if allowed_tvs[i] == v {
+                    return .Skolem(v.clone())
+                }
+            }
+            ck.err(
+                "E0203",
+                te.span,
+                "Unbound type variable '${v}'",
+                "Declare '${v}' in the type or function parameter list",
+            )
+            .Error
+        },
+        .Fn { params, ret, effects } => {
+            let p_tys: Vec<Ty> = []
+            for i in 0..params.len() {
+                p_tys.push(ck.lower_type_expr(mod_idx, params[i], allowed_tvs, allowed_nvs, allowed_fvs))
+            }
+            let r_ty = ck.lower_type_expr(mod_idx, ret.view(), allowed_tvs, allowed_nvs, allowed_fvs)
+            let nr = ck.lower_needs_set(mod_idx, effects.needs_set, allowed_nvs)
+            let fr = ck.lower_fails_set(mod_idx, effects.fails_set, allowed_tvs, allowed_fvs)
+            .Fn {
+                params: p_tys,
+                ret: Box.new(move r_ty),
+                needs_row: nr,
+                fails_row: fr,
+            }
+        },
+        .Named { module, name, args } => {
+            if module is .None {
+                if name == "Int" {
+                    if args.len() != 0 { ck.err("E0303", te.span, "'Int' takes no type arguments", "Write 'Int'") }
+                    return .Int
+                }
+                if name == "Float" {
+                    if args.len() != 0 { ck.err("E0303", te.span, "'Float' takes no type arguments", "Write 'Float'") }
+                    return .Float
+                }
+                if name == "Bool" {
+                    if args.len() != 0 { ck.err("E0303", te.span, "'Bool' takes no type arguments", "Write 'Bool'") }
+                    return .Bool
+                }
+                if name == "String" {
+                    if args.len() != 0 { ck.err("E0303", te.span, "'String' takes no type arguments", "Write 'String'") }
+                    return .Str
+                }
+                if name == "Nil" {
+                    if args.len() != 0 { ck.err("E0303", te.span, "'Nil' takes no type arguments", "Write 'Nil'") }
+                    return .Nil
+                }
+                if name == "List" {
+                    if args.len() != 1 {
+                        ck.err("E0303", te.span, "'List' expects 1 type argument, got ${args.len()}", "Write 'List(T)'")
+                        return .List(Box.new(.Error))
+                    }
+                    let elem = ck.lower_type_expr(mod_idx, args[0], allowed_tvs, allowed_nvs, allowed_fvs)
+                    return .List(Box.new(move elem))
+                }
+                if name == "Map" {
+                    if args.len() != 2 {
+                        ck.err("E0303", te.span, "'Map' expects 2 type arguments, got ${args.len()}", "Write 'Map(K, V)'")
+                        return .Map(Box.new(.Error), Box.new(.Error))
+                    }
+                    let k = ck.lower_type_expr(mod_idx, args[0], allowed_tvs, allowed_nvs, allowed_fvs)
+                    let v = ck.lower_type_expr(mod_idx, args[1], allowed_tvs, allowed_nvs, allowed_fvs)
+                    return .Map(Box.new(move k), Box.new(move v))
+                }
+            }
+
+            if ck.resolve_type_key(mod_idx, module, name, te.span) is .Some(tkey) {
+                let lowered_args: Vec<Ty> = []
+                for i in 0..args.len() {
+                    lowered_args.push(ck.lower_type_expr(mod_idx, args[i], allowed_tvs, allowed_nvs, allowed_fvs))
+                }
+                if ck.type_defs.get_cloned(tkey) is .Some(td) {
+                    if td.type_params.len() != lowered_args.len() {
+                        ck.err(
+                            "E0303",
+                            te.span,
+                            "Type '${name}' expects ${td.type_params.len()} type argument(s), got ${lowered_args.len()}",
+                            "Supply ${td.type_params.len()} type argument(s) to '${name}'",
+                        )
+                    }
+                    // Transparent non-refined type alias
+                    if !td.is_refined {
+                        if td.alias_target is .Some(target_ty) {
+                            let subst = Map.new<str, Ty>()
+                            for i in 0..td.type_params.len() {
+                                if i < lowered_args.len() {
+                                    subst.insert(td.type_params[i].clone(), lowered_args[i].clone())
+                                }
+                            }
+                            return subst_skolems_ty(target_ty, subst, Map.new<str, NeedsRow>(), Map.new<str, FailsRow>())
+                        }
+                    }
+                    return .Named {
+                        type_key: tkey,
+                        display_name: td.name.clone(),
+                        args: lowered_args,
+                    }
+                }
+            }
+
+            // Check if user wrote an effect name as a type (e.g. passing a Handler)
+            if (module is .None) && (ck.lookup_effect(mod_idx, name) is .Some(_)) {
+                return .Handler { effect_name: name.clone() }
+            }
+
+            // Check `.d.ts` interfaces & type aliases (from `lib.dom.d.ts`, `@types/web`, or npm packages!)
+            let is_npm_mod = match module {
+                .Some(mal) => ck.mod_scopes[mod_idx.to_u64()].imported_npm.contains(mal),
+                .None => false,
+            }
+            if (module is .None) || is_npm_mod {
+                if ck.dts.type_aliases.get_cloned(name) is .Some(aliased_dt) {
+                    let (lty, _, _) = lower_dts_type(mut ck.inf, ck.dts, aliased_dt, 0)
+                    return lty
+                }
+                if ck.dts.interfaces.contains(name) || ck.dts.static_objs.contains(name) || is_npm_mod {
+                    let tkey = dts_canonical_type_key(name)
+                    return .Named { type_key: tkey, display_name: name.clone(), args: [] }
+                }
+            }
+
+            ck.err(
+                "E0203",
+                te.span,
+                "Unknown type '${name}'",
+                "Declare 'type ${name}' or check for a typo (built-ins: Int, Float, Bool, String, Nil, List, Map, Option, Result)",
+            )
+            .Error
+        },
+    }
+}
+
+priv fn subst_skolems_needs(row: NeedsRow, n_map: Map<str, NeedsRow>) -> NeedsRow {
+    let effs: Vec<str> = []
+    let rvar: Option<u32> = row.row_var
+    for i in 0..row.effects.len() {
+        let e = row.effects[i]
+        if n_map.get_cloned(e) is .Some(rep) {
+            for j in 0..rep.effects.len() {
+                push_unique_str(mut effs, rep.effects[j])
+            }
+            if rep.row_var is .Some(v) {
+                rvar = .Some(v)
+            }
+        } else {
+            push_unique_str(mut effs, e)
+        }
+    }
+    NeedsRow { effects: effs, row_var: rvar }
+}
+
+priv fn subst_skolems_fails(row: FailsRow, t_map: Map<str, Ty>, n_map: Map<str, NeedsRow>, f_map: Map<str, FailsRow>) -> FailsRow {
+    let errs: Vec<Ty> = []
+    let rvar: Option<u32> = row.row_var
+    for i in 0..row.errors.len() {
+        match row.errors[i] {
+            .Skolem(s) => {
+                if f_map.get_cloned(s) is .Some(rep) {
+                    for j in 0..rep.errors.len() {
+                        errs.push(rep.errors[j].clone())
+                    }
+                    if rep.row_var is .Some(v) {
+                        rvar = .Some(v)
+                    }
+                } else {
+                    errs.push(subst_skolems_ty(row.errors[i], t_map, n_map, f_map))
+                }
+            },
+            _ => {
+                errs.push(subst_skolems_ty(row.errors[i], t_map, n_map, f_map))
+            },
+        }
+    }
+    FailsRow { errors: errs, row_var: rvar }
+}
+
+priv fn subst_skolems_ty(ty: Ty, t_map: Map<str, Ty>, n_map: Map<str, NeedsRow>, f_map: Map<str, FailsRow>) -> Ty {
+    match ty {
+        .Int => .Int,
+        .Float => .Float,
+        .Bool => .Bool,
+        .Str => .Str,
+        .Nil => .Nil,
+        .Error => .Error,
+        .Var(id) => .Var(id),
+        .Handler { effect_name } => .Handler { effect_name: effect_name.clone() },
+        .Skolem(s) => {
+            if t_map.get_cloned(s) is .Some(rep) {
+                rep
+            } else {
+                .Skolem(s.clone())
+            }
+        },
+        .List(elem) => .List(Box.new(subst_skolems_ty(elem.view(), t_map, n_map, f_map))),
+        .Map(k, v) => .Map(
+            Box.new(subst_skolems_ty(k.view(), t_map, n_map, f_map)),
+            Box.new(subst_skolems_ty(v.view(), t_map, n_map, f_map)),
+        ),
+        .Named { type_key, display_name, args } => {
+            let out_args: Vec<Ty> = []
+            for i in 0..args.len() {
+                out_args.push(subst_skolems_ty(args[i], t_map, n_map, f_map))
+            }
+            .Named {
+                type_key: type_key.clone(),
+                display_name: display_name.clone(),
+                args: out_args,
+            }
+        },
+        .Fn { params, ret, needs_row, fails_row } => {
+            let out_p: Vec<Ty> = []
+            for i in 0..params.len() {
+                out_p.push(subst_skolems_ty(params[i], t_map, n_map, f_map))
+            }
+            .Fn {
+                params: out_p,
+                ret: Box.new(subst_skolems_ty(ret.view(), t_map, n_map, f_map)),
+                needs_row: subst_skolems_needs(needs_row, n_map),
+                fails_row: subst_skolems_fails(fails_row, t_map, n_map, f_map),
+            }
+        },
+    }
+}
+
+priv fn Checker.instantiate_scheme(mut ck: Checker, scheme: FnScheme) -> (Vec<Ty>, Ty, NeedsRow, FailsRow, bool) {
+    let t_map = Map.new<str, Ty>()
+    for i in 0..scheme.type_vars.len() {
+        t_map.insert(scheme.type_vars[i].clone(), ck.inf.fresh_ty_var())
+    }
+    let n_map = Map.new<str, NeedsRow>()
+    for i in 0..scheme.needs_vars.len() {
+        let rv = ck.inf.fresh_needs_var()
+        n_map.insert("'${scheme.needs_vars[i]}", NeedsRow { effects: [], row_var: .Some(rv) })
+    }
+    let f_map = Map.new<str, FailsRow>()
+    for i in 0..scheme.fails_vars.len() {
+        let rv = ck.inf.fresh_fails_var()
+        f_map.insert("'${scheme.fails_vars[i]}", FailsRow { errors: [], row_var: .Some(rv) })
+    }
+    let params: Vec<Ty> = []
+    for i in 0..scheme.params.len() {
+        params.push(subst_skolems_ty(scheme.params[i], t_map, n_map, f_map))
+    }
+    let ret = subst_skolems_ty(scheme.ret, t_map, n_map, f_map)
+    let nr = subst_skolems_needs(scheme.needs_row, n_map)
+    let fr = subst_skolems_fails(scheme.fails_row, t_map, n_map, f_map)
+    let is_poly_fails = scheme.fails_vars.len() > 0
+    (params, ret, nr, fr, is_poly_fails)
+}
+
+priv fn Checker.unwrap_refinement_base(ck: Checker, ty: Ty) -> Ty {
+    let r = ck.inf.resolve_ty(ty)
+    if r is .Named { type_key, .. } {
+        if ck.refinements.get_view(type_key) is .Some(rdef) {
+            return rdef.base_ty.clone()
+        }
+    }
+    r
+}
+
+priv fn Checker.expect_assignable(mut ck: Checker, actual: Ty, expected: Ty, span: Span, expr_opt: Option<Expr>, ctx_msg: str) {
+    let ra = ck.inf.resolve_ty(actual)
+    let re = ck.inf.resolve_ty(expected)
+    if (ra is .Error) || (re is .Error) {
+        return
+    }
+    if unify_ty(mut ck.inf, ra.clone(), re.clone()) {
+        return
+    }
+
+    // `.d.ts` interface inheritance subtyping (`HTMLInputElement <: HTMLElement <: Element <: Node`)
+    if (ra is .Named { type_key: ka, .. }) && (re is .Named { type_key: ke, .. }) {
+        if dts_is_subtype(ck.dts, ka, ke) {
+            return
+        }
+    }
+
+    // Refinement widening: Port <: Int
+    if ra is .Named { type_key, .. } {
+        if ck.refinements.get_cloned(type_key) is .Some(rdef) {
+            if unify_ty(mut ck.inf, rdef.base_ty, re.clone()) {
+                return
+            }
+        }
+    }
+
+    // Refinement narrowing: literal -> Port checked at compile time; dynamic Base -> Port requires `.check`
+    if re is .Named { type_key, .. } {
+        if ck.refinements.get_cloned(type_key) is .Some(rdef) {
+            if unify_ty(mut ck.inf, ra.clone(), rdef.base_ty.clone()) {
+                if expr_opt is .Some(ex) {
+                    if extract_literal_const(ex) is .Some(cv) {
+                        match eval_refinement_const(rdef.pred, cv) {
+                            .Some(true) => return,
+                            .Some(false) => {
+                                ck.err(
+                                    "E0305",
+                                    span,
+                                    "Literal value does not satisfy refinement on type '${rdef.type_name}'",
+                                    "Provide a literal that satisfies the 'where' predicate of '${rdef.type_name}' or validate dynamically with '${rdef.type_name}.check(...)'",
+                                )
+                                return
+                            },
+                            .None => {},
+                        }
+                    }
+                }
+                let base_name = format_ty(ck.inf, rdef.base_ty)
+                ck.err(
+                    "E0306",
+                    span,
+                    "Cannot use unvalidated '${base_name}' where refined type '${rdef.type_name}' is expected",
+                    "Validate dynamic values at runtime via '${rdef.type_name}.check(val)' (returns 'Option(${rdef.type_name})')",
+                )
+                return
+            }
+        }
+    }
+
+    let a_str = format_ty(ck.inf, ra)
+    let e_str = format_ty(ck.inf, re)
+    let hint = if (a_str == "Int" && e_str == "Float") {
+        "Oxide has no implicit numeric coercions; use 'int.to_float(...)'"
+    } else if (a_str == "Float" && e_str == "Int") {
+        "Oxide has no implicit numeric coercions; use 'float.round(...)' or 'float.to_int(...)'"
+    } else {
+        "Change the expression to produce '${e_str}' or update the expected type"
+    }
+    ck.err("E0301", span, "Type mismatch ${ctx_msg}: expected '${e_str}', found '${a_str}'", hint)
+}
+
+priv fn Checker.check_need_satisfied(mut ck: Checker, fn_ctx: FnContext, eff: str, span: Span) {
+    let web_umbrella_ok = is_web_sub_effect(eff)
+    for i in 0..fn_ctx.provided_needs.len() {
+        if fn_ctx.provided_needs[i] == eff || (web_umbrella_ok && fn_ctx.provided_needs[i] == "Web") {
+            return
+        }
+    }
+    for i in 0..fn_ctx.ambient_needs.len() {
+        if fn_ctx.ambient_needs[i] == eff || (web_umbrella_ok && fn_ctx.ambient_needs[i] == "Web") {
+            return
+        }
+    }
+    if fn_ctx.is_test {
+        ck.err(
+            "E0402",
+            span,
+            "Test '${fn_ctx.label}' uses effect '${eff}' without a 'provide' handler",
+            "Wrap the effectful call in 'provide { ${eff}: ... } { ... }'",
+        )
+    } else {
+        ck.err(
+            "E0402",
+            span,
+            "Function '${fn_ctx.label}' uses effect '${eff}' not declared in its 'needs' clause",
+            "Add 'needs { ${eff} }' to the signature of '${fn_ctx.label}' or wrap the call in 'provide { ${eff}: ... }'",
+        )
+    }
+}
+
+priv fn Checker.check_fail_allowed(mut ck: Checker, mut fn_ctx: FnContext, err_ty: Ty, span: Span) {
+    let re = ck.inf.resolve_ty(err_ty)
+    if re is .Error {
+        return
+    }
+    if fn_ctx.try_depth > 0 {
+        push_unique_ty(ck.inf, mut fn_ctx.try_caught_fails, move re)
+        return
+    }
+    if fn_ctx.allow_any_fails {
+        return
+    }
+    let key = format_ty(ck.inf, re)
+    for i in 0..fn_ctx.ambient_fails.len() {
+        if format_ty(ck.inf, fn_ctx.ambient_fails[i]) == key {
+            return
+        }
+    }
+    ck.err(
+        "E0403",
+        span,
+        "Function '${fn_ctx.label}' raises failure '${key}' not declared in its 'fails' clause",
+        "Add 'fails { ${key} }' to '${fn_ctx.label}' or handle it locally with 'try ...'",
+    )
+}
+
+priv fn lookup_local(locals: [LocalBind], name: str) -> Option<Ty> {
+    let i = locals.len()
+    while i > 0 {
+        i = i - 1
+        if locals[i].name == name {
+            return .Some(locals[i].ty.clone())
+        }
+    }
+    .None
+}
+
+priv fn Checker.find_variant_owner(
+    ck: Checker,
+    mod_idx: u32,
+    vname: str,
+    expected: Option<Ty>,
+) -> Option<(TypeDef, VariantDef)> {
+    // 1. If expected type is already a known sum type, look there first.
+    if expected is .Some(exp_ty) {
+        let re = ck.inf.resolve_ty(exp_ty)
+        if re is .Named { type_key, .. } {
+            if ck.type_defs.get_cloned(type_key) is .Some(td) {
+                for i in 0..td.variants.len() {
+                    if td.variants[i].name == vname {
+                        let vd = td.variants[i].clone()
+                        return .Some((td, vd))
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Search own module types
+    let m = mod_idx.to_u64()
+    let own_keys = ck.mod_scopes[m].own_types.keys_view()
+    for i in 0..own_keys.len() {
+        if ck.mod_scopes[m].own_types.get_cloned(own_keys[i]) is .Some(tkey) {
+            if ck.type_defs.get_cloned(tkey) is .Some(td) {
+                for j in 0..td.variants.len() {
+                    if td.variants[j].name == vname {
+                        let vd = td.variants[j].clone()
+                        return .Some((td, vd))
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Search imported public types
+    let imp_keys = ck.mod_scopes[m].imported_mods.keys_view()
+    for i in 0..imp_keys.len() {
+        if ck.mod_scopes[m].imported_mods.get_cloned(imp_keys[i]) is .Some(target_m) {
+            let tkeys = ck.mod_scopes[target_m.to_u64()].own_types.keys_view()
+            for j in 0..tkeys.len() {
+                if ck.mod_scopes[target_m.to_u64()].own_types.get_cloned(tkeys[j]) is .Some(tkey) {
+                    if ck.type_defs.get_cloned(tkey) is .Some(td) {
+                        if td.is_pub {
+                            for k in 0..td.variants.len() {
+                                if td.variants[k].name == vname {
+                                    let vd = td.variants[k].clone()
+                                    return .Some((td, vd))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Search prelude types (Option, Result, IoError, ParseError, HttpError, JsonValue)
+    let prelude_names = ["Option", "Result", "IoError", "ParseError", "HttpError", "JsonValue"]
+    for i in 0..prelude_names.len() {
+        if ck.type_defs.get_cloned(prelude_names[i]) is .Some(td) {
+            for j in 0..td.variants.len() {
+                if td.variants[j].name == vname {
+                    let vd = td.variants[j].clone()
+                    return .Some((td, vd))
+                }
+            }
+        }
+    }
+
+    .None
+}
+
+priv fn Checker.check_pattern(
+    mut ck: Checker,
+    mod_idx: u32,
+    pat: Pattern,
+    expected_ty: Ty,
+    mut locals: Vec<LocalBind>,
+) {
+    let re = ck.inf.resolve_ty(expected_ty)
+    match pat.kind {
+        .Wildcard => {},
+        .Var(name) => {
+            locals.push(LocalBind { name: name.clone(), ty: re })
+        },
+        .Int { .. } => {
+            let base = ck.unwrap_refinement_base(re.clone())
+            if !unify_ty(mut ck.inf, .Int, base) {
+                let s = format_ty(ck.inf, re)
+                ck.err("E0301", pat.span, "Integer pattern cannot match value of type '${s}'", "Use a pattern matching '${s}'")
+            }
+        },
+        .Str(_) => {
+            let base = ck.unwrap_refinement_base(re.clone())
+            if !unify_ty(mut ck.inf, .Str, base) {
+                let s = format_ty(ck.inf, re)
+                ck.err("E0301", pat.span, "String pattern cannot match value of type '${s}'", "Use a pattern matching '${s}'")
+            }
+        },
+        .Bool(_) => {
+            let base = ck.unwrap_refinement_base(re.clone())
+            if !unify_ty(mut ck.inf, .Bool, base) {
+                let s = format_ty(ck.inf, re)
+                ck.err("E0301", pat.span, "Bool pattern cannot match value of type '${s}'", "Use a pattern matching '${s}'")
+            }
+        },
+        .Nil => {
+            if !unify_ty(mut ck.inf, .Nil, re.clone()) {
+                let s = format_ty(ck.inf, re)
+                ck.err("E0301", pat.span, "'Nil' pattern cannot match value of type '${s}'", "Use a pattern matching '${s}'")
+            }
+        },
+        .List { elems, rest, .. } => {
+            let elem_ty = ck.inf.fresh_ty_var()
+            if !unify_ty(mut ck.inf, .List(Box.new(elem_ty.clone())), re.clone()) {
+                let s = format_ty(ck.inf, re)
+                ck.err("E0301", pat.span, "List pattern cannot match value of type '${s}'", "Match against a 'List(...)' value")
+                return
+            }
+            for i in 0..elems.len() {
+                ck.check_pattern(mod_idx, elems[i], elem_ty.clone(), mut locals)
+            }
+            if rest is .Some(rname) {
+                if rname != "_" {
+                    locals.push(LocalBind { name: rname.clone(), ty: .List(Box.new(elem_ty)) })
+                }
+            }
+        },
+        .Variant { name, args } => {
+            if ck.find_variant_owner(mod_idx, name, .Some(re.clone())) is .Some((td, vd)) {
+                let t_map = Map.new<str, Ty>()
+                let type_args: Vec<Ty> = []
+                for i in 0..td.type_params.len() {
+                    let fv = ck.inf.fresh_ty_var()
+                    t_map.insert(td.type_params[i].clone(), fv.clone())
+                    type_args.push(move fv)
+                }
+                let variant_ty: Ty = .Named {
+                    type_key: td.key.clone(),
+                    display_name: td.name.clone(),
+                    args: type_args,
+                }
+                if !unify_ty(mut ck.inf, variant_ty, re.clone()) {
+                    let s = format_ty(ck.inf, re)
+                    ck.err("E0301", pat.span, "Variant '.${name}' belongs to '${td.name}', not '${s}'", "Match a variant of '${s}'")
+                    return
+                }
+                if args.len() != vd.field_types.len() {
+                    ck.err(
+                        "E0303",
+                        pat.span,
+                        "Variant '.${name}' expects ${vd.field_types.len()} payload pattern(s), found ${args.len()}",
+                        "Provide ${vd.field_types.len()} sub-pattern(s) for '.${name}'",
+                    )
+                    return
+                }
+                for i in 0..args.len() {
+                    let fty = subst_skolems_ty(vd.field_types[i], t_map, Map.new<str, NeedsRow>(), Map.new<str, FailsRow>())
+                    ck.check_pattern(mod_idx, args[i], fty, mut locals)
+                }
+            } else {
+                ck.err("E0203", pat.span, "Unknown variant '.${name}'", "Declare '${name}' in a 'type' definition or check for a typo")
+            }
+        },
+    }
+}
+
+// =========================================================================
+// Maranget Pattern Matrix Exhaustiveness Checker
+// =========================================================================
+
+priv enum MatPat {
+    Any,
+    Ctor { tag: str, sub: Vec<MatPat> },
+}
+
+priv fn lower_mat_pat(pat: Pattern) -> MatPat {
+    match pat.kind {
+        .Wildcard => .Any,
+        .Var(_) => .Any,
+        .Bool(true) => .Ctor { tag: "True", sub: [] },
+        .Bool(false) => .Ctor { tag: "False", sub: [] },
+        .Nil => .Ctor { tag: "Nil", sub: [] },
+        .Int { value, .. } => .Ctor { tag: "int:${value}", sub: [] },
+        .Str(s) => .Ctor { tag: "str:${s}", sub: [] },
+        .Variant { name, args } => {
+            let sub: Vec<MatPat> = []
+            for i in 0..args.len() {
+                sub.push(lower_mat_pat(args[i]))
+            }
+            .Ctor { tag: ".${name}", sub }
+        },
+        .List { elems, rest, .. } => {
+            let cur: MatPat = if rest is .Some(_) {
+                .Any
+            } else {
+                .Ctor { tag: "[]", sub: [] }
+            }
+            let i = elems.len()
+            while i > 0 {
+                i = i - 1
+                let head = lower_mat_pat(elems[i])
+                cur = .Ctor { tag: "::", sub: [move head, move cur] }
+            }
+            cur
+        },
+    }
+}
+
+priv fn format_mat_pat(mp: MatPat) -> str {
+    match mp {
+        .Any => "_",
+        .Ctor { tag, sub } => {
+            if tag == "[]" {
+                return "[]"
+            }
+            if tag == "::" && sub.len() == 2 {
+                let elems: Vec<str> = []
+                elems.push(format_mat_pat(sub[0]))
+                let tail = sub[1].clone()
+                let rest_any = false
+                loop {
+                    match tail {
+                        .Ctor { tag: t2, sub: s2 } if t2 == "::" && s2.len() == 2 => {
+                            elems.push(format_mat_pat(s2[0]))
+                            tail = s2[1].clone()
+                        },
+                        .Ctor { tag: t2, .. } if t2 == "[]" => {
+                            break
+                        },
+                        _ => {
+                            rest_any = true
+                            break
+                        },
+                    }
+                }
+                let out = "["
+                for i in 0..elems.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(elems[i])
+                }
+                if rest_any {
+                    out.push(", ..rest")
+                }
+                out.push("]")
+                return out
+            }
+            if sub.len() == 0 {
+                tag.clone()
+            } else {
+                let out = "${tag}("
+                for i in 0..sub.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(format_mat_pat(sub[i]))
+                }
+                out.push(")")
+                out
+            }
+        },
+    }
+}
+
+priv struct CtorSig {
+    tag: str,
+    arg_types: Vec<Ty>,
+}
+
+priv fn finite_ctors_for_type(ck: Checker, ty: Ty) -> Option<Vec<CtorSig>> {
+    let r = ck.inf.resolve_ty(ty)
+    match r {
+        .Bool => .Some([
+            CtorSig { tag: "True", arg_types: [] },
+            CtorSig { tag: "False", arg_types: [] },
+        ]),
+        .Nil => .Some([
+            CtorSig { tag: "Nil", arg_types: [] },
+        ]),
+        .List(elem) => .Some([
+            CtorSig { tag: "[]", arg_types: [] },
+            CtorSig { tag: "::", arg_types: [elem.get(), .List(Box.new(elem.get()))] },
+        ]),
+        .Named { type_key, args, .. } => {
+            if ck.type_defs.get_cloned(type_key) is .Some(td) {
+                if td.variants.len() > 0 {
+                    let t_map = Map.new<str, Ty>()
+                    for i in 0..td.type_params.len() {
+                        if i < args.len() {
+                            t_map.insert(td.type_params[i].clone(), args[i].clone())
+                        }
+                    }
+                    let out: Vec<CtorSig> = []
+                    for i in 0..td.variants.len() {
+                        let vd = td.variants[i]
+                        let ftys: Vec<Ty> = []
+                        for j in 0..vd.field_types.len() {
+                            ftys.push(subst_skolems_ty(vd.field_types[j], t_map, Map.new<str, NeedsRow>(), Map.new<str, FailsRow>()))
+                        }
+                        out.push(CtorSig { tag: ".${vd.name}", arg_types: ftys })
+                    }
+                    return .Some(out)
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn specialize_matrix(matrix: [Vec<MatPat>], tag: str, arity: u64) -> Vec<Vec<MatPat>> {
+    let out: Vec<Vec<MatPat>> = []
+    for r in 0..matrix.len() {
+        let row = matrix[r]
+        if row.len() == 0 {
+            continue
+        }
+        match row[0] {
+            .Any => {
+                let new_row: Vec<MatPat> = []
+                for _ in 0..arity {
+                    new_row.push(.Any)
+                }
+                for c in 1..row.len() {
+                    new_row.push(row[c].clone())
+                }
+                out.push(move new_row)
+            },
+            .Ctor { tag: rtag, sub } => {
+                if rtag == tag && sub.len() == arity {
+                    let new_row: Vec<MatPat> = []
+                    for k in 0..sub.len() {
+                        new_row.push(sub[k].clone())
+                    }
+                    for c in 1..row.len() {
+                        new_row.push(row[c].clone())
+                    }
+                    out.push(move new_row)
+                }
+            },
+        }
+    }
+    out
+}
+
+priv fn default_matrix(matrix: [Vec<MatPat>]) -> Vec<Vec<MatPat>> {
+    let out: Vec<Vec<MatPat>> = []
+    for r in 0..matrix.len() {
+        let row = matrix[r]
+        if row.len() == 0 {
+            continue
+        }
+        if row[0] is .Any {
+            let new_row: Vec<MatPat> = []
+            for c in 1..row.len() {
+                new_row.push(row[c].clone())
+            }
+            out.push(move new_row)
+        }
+    }
+    out
+}
+
+priv fn find_missing_witness(ck: Checker, matrix: [Vec<MatPat>], col_types: [Ty], depth: u32) -> Option<Vec<MatPat>> {
+    if depth > 16 {
+        return .None
+    }
+    if col_types.len() == 0 {
+        if matrix.len() == 0 {
+            let empty_w: Vec<MatPat> = []
+            return .Some(empty_w)
+        } else {
+            return .None
+        }
+    }
+    if matrix.len() == 0 {
+        let w: Vec<MatPat> = []
+        for _ in 0..col_types.len() {
+            w.push(.Any)
+        }
+        return .Some(w)
+    }
+
+    let first_ty = col_types[0]
+    if finite_ctors_for_type(ck, first_ty) is .Some(ctors) {
+        // Check if any row in col 0 mentions a constructor (if none do, just check default matrix)
+        let any_ctor = false
+        for r in 0..matrix.len() {
+            if matrix[r].len() > 0 {
+                if matrix[r][0] is .Ctor { .. } {
+                    any_ctor = true
+                }
+            }
+        }
+        if !any_ctor {
+            let rest_types: Vec<Ty> = []
+            for c in 1..col_types.len() {
+                rest_types.push(col_types[c].clone())
+            }
+            let def_m = default_matrix(matrix)
+            if find_missing_witness(ck, def_m, rest_types, depth + 1) is .Some(rest_w) {
+                let out: Vec<MatPat> = [.Any]
+                for i in 0..rest_w.len() {
+                    out.push(rest_w[i].clone())
+                }
+                return .Some(out)
+            }
+            return .None
+        }
+
+        for i in 0..ctors.len() {
+            let cs = ctors[i]
+            let arity = cs.arg_types.len()
+            let spec_m = specialize_matrix(matrix, cs.tag, arity)
+            let next_types: Vec<Ty> = []
+            for j in 0..arity {
+                next_types.push(cs.arg_types[j].clone())
+            }
+            for c in 1..col_types.len() {
+                next_types.push(col_types[c].clone())
+            }
+            if find_missing_witness(ck, spec_m, next_types, depth + 1) is .Some(sub_w) {
+                let sub_pats: Vec<MatPat> = []
+                for j in 0..arity {
+                    if j < sub_w.len() {
+                        sub_pats.push(sub_w[j].clone())
+                    } else {
+                        sub_pats.push(.Any)
+                    }
+                }
+                let out: Vec<MatPat> = [.Ctor { tag: cs.tag.clone(), sub: sub_pats }]
+                for j in arity..sub_w.len() {
+                    out.push(sub_w[j].clone())
+                }
+                return .Some(out)
+            }
+        }
+        .None
+    } else {
+        // Infinite type (Int, Float, String, etc.): requires a default wildcard row
+        let rest_types: Vec<Ty> = []
+        for c in 1..col_types.len() {
+            rest_types.push(col_types[c].clone())
+        }
+        let def_m = default_matrix(matrix)
+        if find_missing_witness(ck, def_m, rest_types, depth + 1) is .Some(rest_w) {
+            let out: Vec<MatPat> = [.Any]
+            for i in 0..rest_w.len() {
+                out.push(rest_w[i].clone())
+            }
+            return .Some(out)
+        }
+        .None
+    }
+}
+
+priv fn Checker.check_block(
+    mut ck: Checker,
+    mod_idx: u32,
+    blk: Block,
+    expected: Option<Ty>,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) -> Ty {
+    let saved_len = locals.len()
+    for i in 0..blk.stmts.len() {
+        match blk.stmts[i] {
+            .Let { is_assert, pat, value, span } => {
+                let vres = ck.check_expr(mod_idx, value, .None, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(vres.direct_fails, span, mut fn_ctx)
+                ck.check_pattern(mod_idx, pat, vres.ty.clone(), mut locals)
+                if !is_assert {
+                    let mp = lower_mat_pat(pat)
+                    let mat: Vec<Vec<MatPat>> = [[move mp]]
+                    let cols: Vec<Ty> = [vres.ty]
+                    if find_missing_witness(ck, mat, cols, 0) is .Some(w) {
+                        let miss = if w.len() > 0 { format_mat_pat(w[0]) } else { "_" }
+                        ck.err(
+                            "E0304",
+                            pat.span,
+                            "Pattern in 'let' binding is refutable (does not cover '${miss}')",
+                            "Use 'case' for exhaustive matching or 'let assert ... = ...' to assert at runtime",
+                        )
+                    }
+                }
+            },
+            .Assert { cond, span } => {
+                let cres = ck.check_expr(mod_idx, cond, .Some(.Bool), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(cres.direct_fails, span, mut fn_ctx)
+                ck.expect_assignable(cres.ty, .Bool, cond.span, .Some(cond.clone()), "in 'assert' condition")
+            },
+            .Expr(e) => {
+                let eres = ck.check_expr(mod_idx, e, .None, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(eres.direct_fails, e.span, mut fn_ctx)
+            },
+        }
+    }
+
+    let result_ty: Ty = if blk.tail is .Some(tail_box) {
+        let tail_e = tail_box.view()
+        let tres = ck.check_expr(mod_idx, tail_e, expected, false, false, mut locals, mut fn_ctx)
+        ck.enforce_handled_fails(tres.direct_fails, tail_e.span, mut fn_ctx)
+        tres.ty
+    } else {
+        .Nil
+    }
+
+    locals.truncate(saved_len)
+    result_ty
+}
+
+priv fn Checker.enforce_handled_fails(mut ck: Checker, fr: FailsRow, span: Span, mut fn_ctx: FnContext) {
+    let rf = ck.inf.resolve_fails(fr)
+    if rf.errors.len() > 0 {
+        let err_name = format_ty(ck.inf, rf.errors[0])
+        ck.err(
+            "E0403",
+            span,
+            "Fallible call may fail with '${err_name}' and must be propagated with '?' or caught with 'try'",
+            "Append '?' (with 'fails { ${err_name} }') or wrap in 'try ...' to handle '.Ok' / '.Err'",
+        )
+    }
+}
+
+priv fn Checker.check_call_args_and_effects(
+    mut ck: Checker,
+    mod_idx: u32,
+    args: [Expr],
+    param_types: [Ty],
+    ret_ty: Ty,
+    needs_row: NeedsRow,
+    fails_row: FailsRow,
+    was_poly_fails: bool,
+    call_span: Span,
+    in_propagate: bool,
+    in_direct_try: bool,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) -> CheckResult {
+    if args.len() != param_types.len() {
+        ck.err(
+            "E0303",
+            call_span,
+            "Expected ${param_types.len()} argument(s), found ${args.len()}",
+            "Pass exactly ${param_types.len()} argument(s)",
+        )
+    }
+    let n = if args.len() < param_types.len() { args.len() } else { param_types.len() }
+    for i in 0..n {
+        let ares = ck.check_expr(mod_idx, args[i], .Some(param_types[i].clone()), false, false, mut locals, mut fn_ctx)
+        ck.enforce_handled_fails(ares.direct_fails, args[i].span, mut fn_ctx)
+        ck.expect_assignable(ares.ty, param_types[i].clone(), args[i].span, .Some(args[i].clone()), "in argument ${i + 1}")
+    }
+    for i in n..args.len() {
+        let ares = ck.check_expr(mod_idx, args[i], .None, false, false, mut locals, mut fn_ctx)
+        ck.enforce_handled_fails(ares.direct_fails, args[i].span, mut fn_ctx)
+    }
+
+    let rneeds = ck.inf.resolve_needs(needs_row)
+    for i in 0..rneeds.effects.len() {
+        ck.check_need_satisfied(fn_ctx, rneeds.effects[i], call_span)
+    }
+
+    let rfails = ck.inf.resolve_fails(fails_row)
+    let rret = ck.inf.resolve_ty(ret_ty)
+    if in_propagate || in_direct_try {
+        CheckResult { ty: rret, direct_fails: rfails, was_polymorphic_call: was_poly_fails }
+    } else {
+        ck.enforce_handled_fails(rfails, call_span, mut fn_ctx)
+        CheckResult { ty: rret, direct_fails: FailsRow.empty(), was_polymorphic_call: was_poly_fails }
+    }
+}
+
+priv fn Checker.resolve_callable_field(
+    mut ck: Checker,
+    mod_idx: u32,
+    target: Expr,
+    field_name: str,
+    field_span: Span,
+    full_span: Span,
+) -> Option<(ResolvedCall, Vec<Ty>, Ty, NeedsRow, FailsRow, bool)> {
+    let m = mod_idx.to_u64()
+    if target.kind is .TypeIdent(tname) {
+        // 1. Refinement `.check`
+        if field_name == "check" {
+            if ck.resolve_type_key(mod_idx, .None, tname, target.span) is .Some(tkey) {
+                if ck.refinements.get_cloned(tkey) is .Some(rdef) {
+                    let ref_ty: Ty = .Named { type_key: tkey.clone(), display_name: rdef.type_name.clone(), args: [] }
+                    return .Some((
+                        .RefinementCheck { type_key: tkey },
+                        [rdef.base_ty],
+                        ty_option(move ref_ty),
+                        NeedsRow.empty(),
+                        FailsRow.empty(),
+                        false,
+                    ))
+                }
+            }
+        }
+        // 2. Built-in mock constructors (FakeEnv.single, BufferConsole.with_inputs, etc.)
+        let mock_key = "${tname}.${field_name}"
+        if ck.builtin_fns.get_cloned(mock_key) is .Some(scheme) {
+            let (ps, rt, nr, fr, poly) = ck.instantiate_scheme(scheme)
+            return .Some((.BuiltinFn { name: mock_key }, ps, rt, nr, fr, poly))
+        }
+        // 3. Effect operation (`Console.print`, `Env.get`, `Fs.read_text`, user `MyEffect.op`)
+        if ck.lookup_effect(mod_idx, tname) is .Some(ed) {
+            for i in 0..ed.ops.len() {
+                if ed.ops[i].name == field_name {
+                    let op = ed.ops[i]
+                    return .Some((
+                        .EffectOp { effect_name: tname.clone(), op_name: field_name.clone() },
+                        op.param_types.clone(),
+                        op.ret_ty.clone(),
+                        NeedsRow { effects: [tname.clone()], row_var: .None },
+                        op.fails_row.clone(),
+                        false,
+                    ))
+                }
+            }
+            ck.err("E0203", field_span, "Effect '${tname}' has no operation '${field_name}'", "Check the operations declared in 'effect ${tname}'")
+            return .None
+        }
+        ck.err("E0203", full_span, "Unknown effect or refined type '${tname}'", "Declare 'effect ${tname}' or 'type ${tname} = ... where ...'")
+        return .None
+    }
+
+    if target.kind is .Ident(mname) {
+        // 1. Imported user module
+        if ck.mod_scopes[m].imported_mods.get_cloned(mname) is .Some(target_m) {
+            if ck.mod_scopes[target_m.to_u64()].own_fns.get_cloned(field_name) is .Some(scheme) {
+                if !scheme.is_pub {
+                    ck.err(
+                        "E0204",
+                        field_span,
+                        "Function '${mname}.${field_name}' is private",
+                        "Mark 'fn ${field_name}' as 'pub fn ${field_name}' to call it from another module",
+                    )
+                }
+                let (ps, rt, nr, fr, poly) = ck.instantiate_scheme(scheme)
+                return .Some((.UserFn { mod_idx: target_m, fn_name: field_name.clone() }, ps, rt, nr, fr, poly))
+            }
+            ck.err("E0203", field_span, "Module '${mname}' has no function '${field_name}'", "Check the spelling of '${field_name}'")
+            return .None
+        }
+        // 2. Imported aliased built-in module or direct built-in module (`int`, `float`, `string`, `list`, `map`, `option`, `html`, `json`, `uri`, `location`, `document`, ...)
+        let bmod = ck.mod_scopes[m].imported_builtins.get_cloned(mname) ?? mname.clone()
+        // Check lowercase JS-familiar Web capability namespaces (`location.*`, `document.*`, `local_storage.*`, ...)
+        if lookup_local([], mname) is .None {
+            if lowercase_web_effect_alias(bmod, field_name) is .Some((eff_name, eff_op)) {
+                if ck.lookup_effect(mod_idx, eff_name) is .Some(ed) {
+                    for i in 0..ed.ops.len() {
+                        if ed.ops[i].name == eff_op {
+                            let op = ed.ops[i]
+                            return .Some((
+                                .EffectOp { effect_name: eff_name.clone(), op_name: eff_op },
+                                op.param_types.clone(),
+                                op.ret_ty.clone(),
+                                NeedsRow { effects: [eff_name], row_var: .None },
+                                op.fails_row.clone(),
+                                false,
+                            ))
+                        }
+                    }
+                    ck.err("E0203", field_span, "Browser module '${bmod}' has no operation '${field_name}'", "Check the operations declared on '${eff_name}'")
+                    return .None
+                }
+            }
+        }
+        let bkey = "${bmod}.${field_name}"
+        if ck.builtin_fns.get_cloned(bkey) is .Some(scheme) {
+            let (ps, rt, nr, fr, poly) = ck.instantiate_scheme(scheme)
+            return .Some((.BuiltinFn { name: bkey }, ps, rt, nr, fr, poly))
+        }
+        if is_builtin_module_name(bmod) {
+            ck.err("E0203", field_span, "Standard module '${bmod}' has no function '${field_name}'", "Check the available '${bmod}.*' helper functions")
+            return .None
+        }
+    }
+
+    .None
+}
+
+priv fn Checker.check_dts_call(
+    mut ck: Checker,
+    mod_idx: u32,
+    label: str,
+    overloads: [DtsMethod],
+    args: [Expr],
+    call_span: Span,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) -> (DtsMethod, Ty, bool, bool) {
+    let chosen = select_dts_overload(overloads, args.len()) ?? DtsMethod {
+        js_name: label.clone(),
+        snake_name: label.clone(),
+        is_new: false,
+        params: [],
+        ret: .Any,
+    }
+    if !dts_method_accepts_arity(chosen.clone(), args.len()) {
+        let min_req: u64 = 0
+        for i in 0..chosen.params.len() {
+            if !chosen.params[i].optional && !chosen.params[i].rest {
+                min_req = min_req + 1
+            }
+        }
+        ck.err(
+            "E0303",
+            call_span,
+            "TypeScript '.d.ts' signature for '${label}' expects ${min_req}..${chosen.params.len()} argument(s), found ${args.len()}",
+            "Pass arguments matching the '.d.ts' declaration of '${label}'",
+        )
+    }
+    for i in 0..args.len() {
+        let ares = ck.check_expr(mod_idx, args[i], .None, false, false, mut locals, mut fn_ctx)
+        ck.enforce_handled_fails(ares.direct_fails, args[i].span, mut fn_ctx)
+        let expected_dt = dts_param_type_at(chosen.clone(), i)
+        if !arg_matches_dts_type(mut ck.inf, ck.dts, ares.ty.clone(), expected_dt.clone(), 0) {
+            let (exp_ox, _, _) = lower_dts_type(mut ck.inf, ck.dts, expected_dt, 0)
+            let got_s = format_ty(ck.inf, ares.ty)
+            let exp_s = format_ty(ck.inf, exp_ox)
+            ck.err(
+                "E0301",
+                args[i].span,
+                "Type mismatch in argument ${i + 1} to '${label}': '.d.ts' expects '${exp_s}', found '${got_s}'",
+                "Pass a value compatible with '${exp_s}'",
+            )
+        }
+    }
+    let (ret_ty, wrap_null, wrap_list) = lower_dts_type(mut ck.inf, ck.dts, chosen.ret.clone(), 0)
+    (chosen, ret_ty, wrap_null, wrap_list)
+}
+
+priv fn Checker.check_call_with_args(
+    mut ck: Checker,
+    mod_idx: u32,
+    call_expr_id: u32,
+    callee: Expr,
+    args: [Expr],
+    call_span: Span,
+    in_propagate: bool,
+    in_direct_try: bool,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) -> CheckResult {
+    let m = mod_idx.to_u64()
+
+    // 1. Field call: `Console.print(...)`, `Port.check(...)`, `string.slice(...)`, `mod.fn(...)`, `npm.fn(...)`, `URL.can_parse(...)`, `obj.method(...)`
+    if callee.kind is .Field { target, name, field_span } {
+        let is_local_target = match target.view().kind {
+            .Ident(id_n) => lookup_local(locals, id_n) is .Some(_),
+            _ => false,
+        }
+
+        // 1a. Imported npm package function call (`pathe.join(...)`)
+        if !is_local_target {
+            if target.view().kind is .Ident(alias_name) {
+                if ck.mod_scopes[m].imported_npm.get_cloned(alias_name) is .Some(pkg_spec) {
+                    if ck.dts.npm_modules.get_cloned(pkg_spec) is .Some(nm) {
+                        let matches: Vec<DtsMethod> = []
+                        for fi in 0..nm.fns.len() {
+                            if nm.fns[fi].snake_name == name || nm.fns[fi].js_name == name {
+                                matches.push(nm.fns[fi].clone())
+                            }
+                        }
+                        if matches.len() > 0 {
+                            let (chosen, rty, wn, wl) = ck.check_dts_call(
+                                mod_idx,
+                                "${alias_name}.${name}",
+                                matches,
+                                args,
+                                call_span,
+                                mut locals,
+                                mut fn_ctx,
+                            )
+                            ck.call_resolutions.insert(
+                                call_expr_id,
+                                .NpmFn { alias: alias_name.clone(), js_name: chosen.js_name, wrap_nullable: wn, wrap_list: wl },
+                            )
+                            return CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                        }
+                        if nm.is_untyped_js {
+                            for ai in 0..args.len() {
+                                let ares = ck.check_expr(mod_idx, args[ai], .None, false, false, mut locals, mut fn_ctx)
+                                ck.enforce_handled_fails(ares.direct_fails, args[ai].span, mut fn_ctx)
+                            }
+                            ck.call_resolutions.insert(
+                                call_expr_id,
+                                .NpmFn { alias: alias_name.clone(), js_name: name.clone(), wrap_nullable: false, wrap_list: false },
+                            )
+                            return CheckResult { ty: ck.inf.fresh_ty_var(), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                        }
+                        ck.err("E0203", field_span, "npm package '${pkg_spec}' has no exported function '${name}' in its '.d.ts'", "Check the exported functions of '${pkg_spec}'")
+                        return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                    }
+                }
+            }
+
+            // 1b. npm class constructor call (`pkg.MyClass.new(...)`)
+            if target.view().kind is .Field { target: pkg_t, name: cls_name, .. } {
+                if pkg_t.view().kind is .Ident(alias_name) {
+                    if ck.mod_scopes[m].imported_npm.get_cloned(alias_name) is .Some(pkg_spec) {
+                        if ck.dts.npm_modules.get_cloned(pkg_spec) is .Some(nm) {
+                            let sobj_keys = nm.static_objs.keys_view()
+                            for si in 0..sobj_keys.len() {
+                                let sk = sobj_keys[si]
+                                if sk == cls_name || camel_to_snake(sk) == cls_name {
+                                    if nm.static_objs.get_cloned(sk) is .Some(sobj) {
+                                        let matches: Vec<DtsMethod> = []
+                                        for mi in 0..sobj.methods.len() {
+                                            if sobj.methods[mi].snake_name == name || sobj.methods[mi].js_name == name {
+                                                matches.push(sobj.methods[mi].clone())
+                                            }
+                                        }
+                                        if matches.len() > 0 {
+                                            let (chosen, rty, _, _) = ck.check_dts_call(mod_idx, "${alias_name}.${sk}.${name}", matches, args, call_span, mut locals, mut fn_ctx)
+                                            if chosen.is_new {
+                                                ck.call_resolutions.insert(call_expr_id, .NpmNew { alias: alias_name.clone(), class_js: sk.clone() })
+                                                return CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if nm.is_untyped_js && name == "new" {
+                                for ai in 0..args.len() {
+                                    let ares = ck.check_expr(mod_idx, args[ai], .None, false, false, mut locals, mut fn_ctx)
+                                    ck.enforce_handled_fails(ares.direct_fails, args[ai].span, mut fn_ctx)
+                                }
+                                ck.call_resolutions.insert(call_expr_id, .NpmNew { alias: alias_name.clone(), class_js: cls_name.clone() })
+                                return CheckResult {
+                                    ty: .Named { type_key: "dts::${cls_name}", display_name: cls_name.clone(), args: [] },
+                                    direct_fails: FailsRow.empty(),
+                                    was_polymorphic_call: false,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1c. `.d.ts` static / constructor call on `TypeIdent` (`URL.can_parse(...)`, `Headers.new()`, `AbortController.new()`)
+            // Checked BEFORE generic "Unknown effect" error if not a built-in fn or effect!
+            if target.view().kind is .TypeIdent(tname) {
+                let tn = tname.clone()
+                let tsp = target.view().span
+                let bkey_try = "${tn}.${name}"
+                let is_builtin_or_eff = ck.builtin_fns.contains(bkey_try)
+                    || (ck.lookup_effect(mod_idx, tn) is .Some(_))
+                    || (name == "check" && (ck.resolve_type_key(mod_idx, .None, tn, tsp) is .Some(_)))
+                if !is_builtin_or_eff {
+                    if ck.dts.static_objs.get_cloned(tn) is .Some(sobj) {
+                        let matches: Vec<DtsMethod> = []
+                        for mi in 0..sobj.methods.len() {
+                            if sobj.methods[mi].snake_name == name || sobj.methods[mi].js_name == name {
+                                matches.push(sobj.methods[mi].clone())
+                            }
+                        }
+                        if matches.len() > 0 {
+                            let (chosen, rty, wn, wl) = ck.check_dts_call(mod_idx, "${tn}.${name}", matches, args, call_span, mut locals, mut fn_ctx)
+                            ck.call_resolutions.insert(
+                                call_expr_id,
+                                .DtsStaticCall {
+                                    global_js: tn.clone(),
+                                    js_method: chosen.js_name,
+                                    is_new: chosen.is_new,
+                                    wrap_nullable: wn,
+                                    wrap_list: wl,
+                                },
+                            )
+                            return CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                        }
+                        ck.err("E0203", field_span, "Type '${tn}' has no static method '${name}' in '.d.ts'", "Check static methods or use '${tn}.new(...)'")
+                        return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                    }
+                }
+            }
+
+            if ck.resolve_callable_field(mod_idx, target.view(), name, field_span, callee.span) is .Some((rcall, ps, rt, nr, fr, poly)) {
+                ck.call_resolutions.insert(call_expr_id, move rcall)
+                return ck.check_call_args_and_effects(
+                    mod_idx,
+                    args,
+                    ps,
+                    rt,
+                    nr,
+                    fr,
+                    poly,
+                    call_span,
+                    in_propagate,
+                    in_direct_try,
+                    mut locals,
+                    mut fn_ctx,
+                )
+            }
+            if (target.view().kind is .TypeIdent(_)) {
+                return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            if target.view().kind is .Ident(id_name) {
+                if ck.mod_scopes[m].imported_mods.contains(id_name)
+                    || ck.mod_scopes[m].imported_builtins.contains(id_name)
+                    || is_builtin_module_name(id_name)
+                {
+                    return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+            }
+        }
+
+        // 1d. Instance method call on a value whose type has a `.d.ts` interface (`u.to_json()`, `u.search_params.get("k")`, `headers.get("accept")`)
+        let tres = ck.check_expr(mod_idx, target.view(), .None, false, false, mut locals, mut fn_ctx)
+        ck.enforce_handled_fails(tres.direct_fails, target.view().span, mut fn_ctx)
+        let r_target_ty = ck.inf.resolve_ty(tres.ty)
+        if r_target_ty is .Named { type_key, display_name, .. } {
+            if dts_iface_name_from_key(ck.dts, type_key) is .Some(iname) {
+                if ck.dts.interfaces.contains(iname) {
+                    let methods = lookup_dts_methods_in_hierarchy(ck.dts, iname, name)
+                    if methods.len() > 0 {
+                        let (chosen, rty, wn, wl) = ck.check_dts_call(mod_idx, "${display_name}.${name}", methods, args, call_span, mut locals, mut fn_ctx)
+                        ck.call_resolutions.insert(
+                            call_expr_id,
+                            .DtsMethodCall { js_method: chosen.js_name, wrap_nullable: wn, wrap_list: wl },
+                        )
+                        return CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                    }
+                } else {
+                    // Opaque JS object returned from an untyped JS module constructor: allow dynamic JS method call
+                    for ai in 0..args.len() {
+                        let ares = ck.check_expr(mod_idx, args[ai], .None, false, false, mut locals, mut fn_ctx)
+                        ck.enforce_handled_fails(ares.direct_fails, args[ai].span, mut fn_ctx)
+                    }
+                    ck.call_resolutions.insert(
+                        call_expr_id,
+                        .DtsMethodCall { js_method: name.clone(), wrap_nullable: false, wrap_list: false },
+                    )
+                    return CheckResult { ty: ck.inf.fresh_ty_var(), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+            }
+            ck.err("E0203", field_span, "Type '${display_name}' has no method '${name}'", "Check the '.d.ts' interface methods of '${display_name}'")
+            return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        }
+        if r_target_ty is .Error {
+            return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        }
+    }
+
+    // 2. Direct top-level function call in current module (if not shadowed by a local)
+    if callee.kind is .Ident(fname) {
+        if lookup_local(locals, fname) is .None {
+            let m = mod_idx.to_u64()
+            if ck.mod_scopes[m].own_fns.get_cloned(fname) is .Some(scheme) {
+                let (ps, rt, nr, fr, poly) = ck.instantiate_scheme(scheme)
+                ck.call_resolutions.insert(call_expr_id, .UserFn { mod_idx, fn_name: fname.clone() })
+                return ck.check_call_args_and_effects(
+                    mod_idx,
+                    args,
+                    ps,
+                    rt,
+                    nr,
+                    fr,
+                    poly,
+                    call_span,
+                    in_propagate,
+                    in_direct_try,
+                    mut locals,
+                    mut fn_ctx,
+                )
+            }
+            // Direct call on an imported npm/JS alias (`confetti(...)` for default function export)
+            if ck.mod_scopes[m].imported_npm.get_cloned(fname) is .Some(pkg_spec) {
+                if ck.dts.npm_modules.get_cloned(pkg_spec) is .Some(nm) {
+                    let def_matches: Vec<DtsMethod> = []
+                    for fi in 0..nm.fns.len() {
+                        if nm.fns[fi].js_name == "default" {
+                            def_matches.push(nm.fns[fi].clone())
+                        }
+                    }
+                    if def_matches.len() > 0 {
+                        let (_, rty, wn, wl) = ck.check_dts_call(mod_idx, fname, def_matches, args, call_span, mut locals, mut fn_ctx)
+                        ck.call_resolutions.insert(
+                            call_expr_id,
+                            .NpmFn { alias: fname.clone(), js_name: "default", wrap_nullable: wn, wrap_list: wl },
+                        )
+                        return CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                    }
+                    if nm.is_untyped_js {
+                        for ai in 0..args.len() {
+                            let ares = ck.check_expr(mod_idx, args[ai], .None, false, false, mut locals, mut fn_ctx)
+                            ck.enforce_handled_fails(ares.direct_fails, args[ai].span, mut fn_ctx)
+                        }
+                        ck.call_resolutions.insert(
+                            call_expr_id,
+                            .NpmFn { alias: fname.clone(), js_name: "default", wrap_nullable: false, wrap_list: false },
+                        )
+                        return CheckResult { ty: ck.inf.fresh_ty_var(), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                    }
+                    ck.err("E0203", callee.span, "npm package '${pkg_spec}' has no default callable export in its '.d.ts'", "Call a named export '${fname}.some_fn(...)'")
+                    return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+            }
+            // Ambient global functions from `.d.ts` (e.g. `btoa`, `atob`, `structured_clone` -> `structuredClone`)
+            if ck.dts.global_fns.get_cloned(fname) is .Some(gfns) {
+                ck.check_need_satisfied(fn_ctx, "Web", call_span)
+                let (chosen, rty, wn, wl) = ck.check_dts_call(mod_idx, fname, gfns, args, call_span, mut locals, mut fn_ctx)
+                ck.call_resolutions.insert(
+                    call_expr_id,
+                    .DtsStaticCall {
+                        global_js: "",
+                        js_method: chosen.js_name,
+                        is_new: false,
+                        wrap_nullable: wn,
+                        wrap_list: wl,
+                    },
+                )
+                return CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+        }
+    }
+
+    // 3. Value call (local variable, closure, function parameter)
+    ck.call_resolutions.insert(call_expr_id, .ValueCall)
+    let cres = ck.check_expr(mod_idx, callee, .None, false, false, mut locals, mut fn_ctx)
+    ck.enforce_handled_fails(cres.direct_fails, callee.span, mut fn_ctx)
+    let cty = ck.inf.resolve_ty(cres.ty)
+
+    match cty {
+        .Error => CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+        .Fn { params, ret, needs_row, fails_row } => {
+            ck.check_call_args_and_effects(
+                mod_idx,
+                args,
+                params,
+                ret.get(),
+                needs_row,
+                fails_row,
+                false,
+                call_span,
+                in_propagate,
+                in_direct_try,
+                mut locals,
+                mut fn_ctx,
+            )
+        },
+        .Var(_) => {
+            let p_tys: Vec<Ty> = []
+            for i in 0..args.len() {
+                let ares = ck.check_expr(mod_idx, args[i], .None, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(ares.direct_fails, args[i].span, mut fn_ctx)
+                p_tys.push(ares.ty)
+            }
+            let rty = ck.inf.fresh_ty_var()
+            let fn_ty: Ty = .Fn {
+                params: p_tys,
+                ret: Box.new(rty.clone()),
+                needs_row: NeedsRow { effects: [], row_var: .Some(ck.inf.fresh_needs_var()) },
+                fails_row: FailsRow { errors: [], row_var: .Some(ck.inf.fresh_fails_var()) },
+            }
+            let _ = unify_ty(mut ck.inf, cty, fn_ty)
+            CheckResult { ty: rty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        _ => {
+            let ts = format_ty(ck.inf, cty)
+            ck.err("E0301", callee.span, "Cannot call value of non-function type '${ts}'", "Only functions and closures can be called with '(...)'")
+            CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+    }
+}
+
+priv fn Checker.check_expr(
+    mut ck: Checker,
+    mod_idx: u32,
+    expr: Expr,
+    expected: Option<Ty>,
+    in_propagate: bool,
+    in_direct_try: bool,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) -> CheckResult {
+    match expr.kind {
+        .Int { .. } => {
+            if expected is .Some(exp) {
+                let re = ck.inf.resolve_ty(exp)
+                if re is .Named { type_key, .. } {
+                    if ck.refinements.get_cloned(type_key) is .Some(rdef) {
+                        if rdef.base_ty is .Int {
+                            if extract_literal_const(expr) is .Some(cv) {
+                                match eval_refinement_const(rdef.pred, cv) {
+                                    .Some(true) => return CheckResult { ty: re, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+                                    .Some(false) => {
+                                        ck.err(
+                                            "E0305",
+                                            expr.span,
+                                            "Literal violates refinement on type '${rdef.type_name}'",
+                                            "Provide an Int satisfying the 'where' constraint of '${rdef.type_name}' or use '${rdef.type_name}.check(...)'",
+                                        )
+                                        return CheckResult { ty: re, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                                    },
+                                    .None => {},
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CheckResult { ty: .Int, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Float { .. } => {
+            if expected is .Some(exp) {
+                let re = ck.inf.resolve_ty(exp)
+                if re is .Named { type_key, .. } {
+                    if ck.refinements.get_cloned(type_key) is .Some(rdef) {
+                        if rdef.base_ty is .Float {
+                            if extract_literal_const(expr) is .Some(cv) {
+                                match eval_refinement_const(rdef.pred, cv) {
+                                    .Some(true) => return CheckResult { ty: re, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+                                    .Some(false) => {
+                                        ck.err("E0305", expr.span, "Literal violates refinement on type '${rdef.type_name}'", "Use a Float satisfying '${rdef.type_name}' or '${rdef.type_name}.check(...)'")
+                                        return CheckResult { ty: re, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                                    },
+                                    .None => {},
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CheckResult { ty: .Float, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Bool(_) => CheckResult { ty: .Bool, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+        .Nil => CheckResult { ty: .Nil, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+        .Str { parts, .. } => {
+            for i in 0..parts.len() {
+                if parts[i] is .Interp(sub_e) {
+                    let sres = ck.check_expr(mod_idx, sub_e, .None, false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(sres.direct_fails, sub_e.span, mut fn_ctx)
+                    let rt = ck.inf.resolve_ty(sres.ty)
+                    if (rt is .Fn { .. }) || (rt is .Handler { .. }) {
+                        ck.err("E0301", sub_e.span, "Cannot interpolate a function value into a String", "Interpolate a String, Int, Float, Bool, or data value")
+                    }
+                }
+            }
+            if expected is .Some(exp) {
+                let re = ck.inf.resolve_ty(exp)
+                if re is .Named { type_key, .. } {
+                    if ck.refinements.get_cloned(type_key) is .Some(rdef) {
+                        if rdef.base_ty is .Str {
+                            if extract_literal_const(expr) is .Some(cv) {
+                                match eval_refinement_const(rdef.pred, cv) {
+                                    .Some(true) => return CheckResult { ty: re, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+                                    .Some(false) => {
+                                        ck.err("E0305", expr.span, "String literal violates refinement on type '${rdef.type_name}'", "Use a String satisfying '${rdef.type_name}' or '${rdef.type_name}.check(...)'")
+                                        return CheckResult { ty: re, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                                    },
+                                    .None => {},
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CheckResult { ty: .Str, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Ident(name) => {
+            if lookup_local(locals, name) is .Some(lty) {
+                ck.ident_resolutions.insert(expr.id, .Local)
+                return CheckResult { ty: lty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            let m = mod_idx.to_u64()
+            if ck.mod_scopes[m].own_fns.get_cloned(name) is .Some(scheme) {
+                let (ps, rt, nr, fr, _) = ck.instantiate_scheme(scheme)
+                ck.ident_resolutions.insert(expr.id, .TopFn { mod_idx, fn_name: name.clone() })
+                return CheckResult {
+                    ty: .Fn { params: ps, ret: Box.new(move rt), needs_row: nr, fails_row: fr },
+                    direct_fails: FailsRow.empty(),
+                    was_polymorphic_call: false,
+                }
+            }
+            // Ambient global variable from `.d.ts` (`location`, `document`, `crypto`, `performance`, `navigator`, `history`, `window`)
+            if ck.dts.global_vars.get_cloned(name) is .Some(gprop) {
+                let req_eff = ambient_var_required_effect(name)
+                ck.check_need_satisfied(fn_ctx, req_eff, expr.span)
+                let (gty, _, _) = lower_dts_type(mut ck.inf, ck.dts, gprop.ty, 0)
+                ck.ident_resolutions.insert(expr.id, .DtsGlobalVar { js_name: gprop.js_name })
+                return CheckResult { ty: gty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            if name == "null" || name == "undefined" {
+                ck.err(
+                    "E0203",
+                    expr.span,
+                    "'${name}' does not exist in Oxide",
+                    "Use 'Option(a)' ('.Some(val)' / '.None') to represent absence, or 'Nil' for unit",
+                )
+            } else {
+                ck.err("E0203", expr.span, "Unbound identifier '${name}'", "Define '${name}' with 'let ${name} = ...' or check spelling")
+            }
+            CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .TypeIdent(tname) => {
+            if builtin_mock_effect_name(tname) is .Some(eff_name) {
+                ck.ident_resolutions.insert(expr.id, .BuiltinMock { name: tname.clone() })
+                return CheckResult { ty: .Handler { effect_name: eff_name }, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            ck.err(
+                "E0203",
+                expr.span,
+                "Unexpected type or effect name '${tname}' as a value",
+                "Prefix variants with '.' (e.g. '.${tname}'), call an effect op ('${tname}.op(...)'), or use a mock handler ('FakeEnv', 'BufferConsole')",
+            )
+            CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Variant { name, args } => {
+            if ck.find_variant_owner(mod_idx, name, expected) is .Some((td, vd)) {
+                let t_map = Map.new<str, Ty>()
+                let type_args: Vec<Ty> = []
+                for i in 0..td.type_params.len() {
+                    let fv = ck.inf.fresh_ty_var()
+                    t_map.insert(td.type_params[i].clone(), fv.clone())
+                    type_args.push(move fv)
+                }
+                if args.len() != vd.field_types.len() {
+                    ck.err(
+                        "E0303",
+                        expr.span,
+                        "Variant '.${name}' expects ${vd.field_types.len()} argument(s), found ${args.len()}",
+                        "Pass ${vd.field_types.len()} argument(s) to '.${name}'",
+                    )
+                }
+                let n = if args.len() < vd.field_types.len() { args.len() } else { vd.field_types.len() }
+                for i in 0..n {
+                    let fty = subst_skolems_ty(vd.field_types[i], t_map, Map.new<str, NeedsRow>(), Map.new<str, FailsRow>())
+                    let ares = ck.check_expr(mod_idx, args[i], .Some(fty.clone()), false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(ares.direct_fails, args[i].span, mut fn_ctx)
+                    ck.expect_assignable(ares.ty, fty, args[i].span, .Some(args[i].clone()), "in variant '.${name}' argument ${i + 1}")
+                }
+                let vty: Ty = .Named {
+                    type_key: td.key.clone(),
+                    display_name: td.name.clone(),
+                    args: type_args,
+                }
+                CheckResult { ty: vty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            } else {
+                ck.err("E0203", expr.span, "Unknown variant '.${name}'", "Declare '${name}' inside a 'type' definition")
+                CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+        },
+        .List { elems, spread } => {
+            let elem_ty = ck.inf.fresh_ty_var()
+            if expected is .Some(exp) {
+                let re = ck.inf.resolve_ty(exp)
+                if re is .List(inner) {
+                    let _ = unify_ty(mut ck.inf, elem_ty.clone(), inner.get())
+                }
+            }
+            for i in 0..elems.len() {
+                let eres = ck.check_expr(mod_idx, elems[i], .Some(elem_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(eres.direct_fails, elems[i].span, mut fn_ctx)
+                ck.expect_assignable(eres.ty, elem_ty.clone(), elems[i].span, .Some(elems[i].clone()), "in list element ${i + 1}")
+            }
+            if spread is .Some(sp_box) {
+                let sp_e = sp_box.get()
+                let sp_span = sp_e.span
+                let list_ty: Ty = .List(Box.new(elem_ty.clone()))
+                let sres = ck.check_expr(mod_idx, sp_e, .Some(list_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(sres.direct_fails, sp_span, mut fn_ctx)
+                ck.expect_assignable(sres.ty, list_ty, sp_span, .Some(sp_e), "in list spread '..'")
+            }
+            CheckResult {
+                ty: .List(Box.new(ck.inf.resolve_ty(elem_ty))),
+                direct_fails: FailsRow.empty(),
+                was_polymorphic_call: false,
+            }
+        },
+        .Paren(inner) => {
+            ck.check_expr(mod_idx, inner.view(), expected.clone(), in_propagate, in_direct_try, mut locals, mut fn_ctx)
+        },
+        .Block(blk) => {
+            let bty = ck.check_block(mod_idx, blk, expected.clone(), mut locals, mut fn_ctx)
+            CheckResult { ty: bty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .FnLit { params, ret, effects, body } => {
+            let exp_fn_params: Vec<Ty> = []
+            let exp_fn_ret: Option<Ty> = .None
+            if expected is .Some(exp) {
+                if ck.inf.resolve_ty(exp) is .Fn { params: ep, ret: er, .. } {
+                    for i in 0..ep.len() {
+                        exp_fn_params.push(ep[i].clone())
+                    }
+                    exp_fn_ret = .Some(er.get())
+                }
+            }
+
+            let saved_len = locals.len()
+            let p_tys: Vec<Ty> = []
+            for i in 0..params.len() {
+                let pty = match params[i].ty {
+                    .Some(te) => ck.lower_type_expr(mod_idx, te, [], [], []),
+                    .None => if i < exp_fn_params.len() { exp_fn_params[i].clone() } else { ck.inf.fresh_ty_var() },
+                }
+                locals.push(LocalBind { name: params[i].name.clone(), ty: pty.clone() })
+                p_tys.push(move pty)
+            }
+
+            let declared_ret: Option<Ty> = match ret {
+                .Some(te) => .Some(ck.lower_type_expr(mod_idx, te, [], [], [])),
+                .None => exp_fn_ret,
+            }
+
+            let nr = ck.lower_needs_set(mod_idx, effects.needs_set, [])
+            let fr = ck.lower_fails_set(mod_idx, effects.fails_set, [], [])
+            // Closures also inherit ambient needs/fails from outer context if omitted, or use declared ones;
+            // track effects actually declared on closure.
+            let closure_needs: Vec<str> = []
+            for i in 0..nr.effects.len() {
+                push_unique_str(mut closure_needs, nr.effects[i])
+            }
+            // If closure didn't declare explicit needs/fails, check against empty unless outer fn provides them
+            let closure_ctx = FnContext {
+                label: "<closure>",
+                is_test: fn_ctx.is_test,
+                ambient_needs: closure_needs.clone(),
+                provided_needs: fn_ctx.provided_needs.clone(),
+                ambient_fails: fr.errors.clone(),
+                allow_any_fails: fn_ctx.allow_any_fails,
+                try_depth: 0,
+                try_caught_fails: [],
+            }
+
+            let body_ty = ck.check_block(mod_idx, body, declared_ret.clone(), mut locals, mut closure_ctx)
+            locals.truncate(saved_len)
+
+            let final_ret = match declared_ret {
+                .Some(dr) => {
+                    let tail_opt: Option<Expr> = match body.tail {
+                        .Some(tb) => .Some(tb.get()),
+                        .None => .None,
+                    }
+                    ck.expect_assignable(body_ty, dr.clone(), body.span, tail_opt, "in closure return value")
+                    dr
+                },
+                .None => body_ty,
+            }
+
+            CheckResult {
+                ty: .Fn {
+                    params: p_tys,
+                    ret: Box.new(move final_ret),
+                    needs_row: nr,
+                    fails_row: fr,
+                },
+                direct_fails: FailsRow.empty(),
+                was_polymorphic_call: false,
+            }
+        },
+        .HandlerLit { ops } => {
+            // Check handler operations against expected Handler(EffectName) if known
+            let eff_name = if expected is .Some(exp) {
+                match ck.inf.resolve_ty(exp) {
+                    .Handler { effect_name } => effect_name,
+                    _ => "",
+                }
+            } else {
+                ""
+            }
+            if !eff_name.is_empty() {
+                if ck.lookup_effect(mod_idx, eff_name) is .Some(ed) {
+                    for i in 0..ed.ops.len() {
+                        let req_op = ed.ops[i]
+                        let found_idx: Option<u64> = .None
+                        for j in 0..ops.len() {
+                            if ops[j].name == req_op.name {
+                                found_idx = .Some(j)
+                            }
+                        }
+                        if found_idx is .Some(idx) {
+                            let expected_op_ty: Ty = .Fn {
+                                params: req_op.param_types.clone(),
+                                ret: Box.new(req_op.ret_ty.clone()),
+                                needs_row: NeedsRow.empty(),
+                                fails_row: req_op.fails_row.clone(),
+                            }
+                            let ores = ck.check_expr(mod_idx, ops[idx].value, .Some(expected_op_ty.clone()), false, false, mut locals, mut fn_ctx)
+                            ck.enforce_handled_fails(ores.direct_fails, ops[idx].span, mut fn_ctx)
+                            ck.expect_assignable(ores.ty, expected_op_ty, ops[idx].span, .Some(ops[idx].value.clone()), "in handler for '${eff_name}.${req_op.name}'")
+                        } else {
+                            ck.err(
+                                "E0404",
+                                expr.span,
+                                "Handler for effect '${eff_name}' is missing operation '${req_op.name}'",
+                                "Add '${req_op.name}: fn(...) -> ... { ... }' to the handler for '${eff_name}'",
+                            )
+                        }
+                    }
+                    return CheckResult { ty: .Handler { effect_name: eff_name }, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+            }
+            // No expected effect name (e.g. `let h = { get: fn(...) { ... } }`) — check each op expression
+            for i in 0..ops.len() {
+                let ores = ck.check_expr(mod_idx, ops[i].value, .None, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(ores.direct_fails, ops[i].span, mut fn_ctx)
+            }
+            CheckResult { ty: .Handler { effect_name: eff_name }, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Unary { op, expr: inner_box } => {
+            let inner = inner_box.view()
+            match op {
+                .Not => {
+                    let r = ck.check_expr(mod_idx, inner, .Some(.Bool), false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(r.direct_fails, inner.span, mut fn_ctx)
+                    ck.expect_assignable(r.ty, .Bool, inner.span, .Some(inner_box.get()), "in '!' operand")
+                    CheckResult { ty: .Bool, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                },
+                .Neg => {
+                    let r = ck.check_expr(mod_idx, inner, expected.clone(), false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(r.direct_fails, inner.span, mut fn_ctx)
+                    let base = ck.unwrap_refinement_base(r.ty)
+                    match base {
+                        .Int => CheckResult { ty: .Int, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+                        .Float => CheckResult { ty: .Float, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+                        .Error => CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false },
+                        _ => {
+                            let s = format_ty(ck.inf, base)
+                            ck.err("E0301", expr.span, "Cannot negate value of type '${s}'", "Unary '-' applies only to 'Int' or 'Float'")
+                            CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                        },
+                    }
+                },
+                .Try => {
+                    let saved_depth = fn_ctx.try_depth
+                    let saved_caught = fn_ctx.try_caught_fails.clone()
+                    fn_ctx.try_depth = saved_depth + 1
+                    fn_ctx.try_caught_fails = []
+
+                    let r = ck.check_expr(mod_idx, inner, .None, false, true, mut locals, mut fn_ctx)
+                    let rf = ck.inf.resolve_fails(r.direct_fails)
+                    for i in 0..rf.errors.len() {
+                        push_unique_ty(ck.inf, mut fn_ctx.try_caught_fails, rf.errors[i].clone())
+                    }
+
+                    let caught = fn_ctx.try_caught_fails.clone()
+                    fn_ctx.try_depth = saved_depth
+                    fn_ctx.try_caught_fails = saved_caught
+
+                    let err_ty: Ty = if caught.len() == 0 {
+                        ck.inf.fresh_ty_var()
+                    } else {
+                        caught[0].clone()
+                    }
+                    CheckResult { ty: ty_result(r.ty, move err_ty), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                },
+                .Fail => {
+                    let r = ck.check_expr(mod_idx, inner, .None, false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(r.direct_fails, inner.span, mut fn_ctx)
+                    ck.check_fail_allowed(mut fn_ctx, r.ty, expr.span)
+                    let never_ty = match expected {
+                        .Some(e) => e.clone(),
+                        .None => ck.inf.fresh_ty_var(),
+                    }
+                    CheckResult { ty: never_ty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                },
+            }
+        },
+        .Propagate(inner_box) => {
+            let inner = inner_box.view()
+            let r = ck.check_expr(mod_idx, inner, expected.clone(), true, false, mut locals, mut fn_ctx)
+            let rf = ck.inf.resolve_fails(r.direct_fails)
+            if rf.errors.len() > 0 {
+                ck.propagate_is_result.insert(expr.id, false)
+                for i in 0..rf.errors.len() {
+                    ck.check_fail_allowed(mut fn_ctx, rf.errors[i].clone(), expr.span)
+                }
+                return CheckResult { ty: r.ty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            if r.was_polymorphic_call {
+                ck.propagate_is_result.insert(expr.id, false)
+                return CheckResult { ty: r.ty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            let rt = ck.inf.resolve_ty(r.ty)
+            if rt is .Named { type_key, args, .. } {
+                if type_key == "Result" && args.len() == 2 {
+                    ck.propagate_is_result.insert(expr.id, true)
+                    ck.check_fail_allowed(mut fn_ctx, args[1].clone(), expr.span)
+                    return CheckResult { ty: args[0].clone(), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+            }
+            if rt is .Error {
+                ck.propagate_is_result.insert(expr.id, false)
+                return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            ck.propagate_is_result.insert(expr.id, false)
+            let ts = format_ty(ck.inf, rt)
+            ck.err(
+                "E0405",
+                expr.span,
+                "Operator '?' cannot be applied to infallible expression of type '${ts}'",
+                "Remove '?' — only fallible calls or 'Result(a, e)' values can be propagated with '?'",
+            )
+            CheckResult { ty: rt, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Binary { op, left: left_box, right: right_box } => {
+            let left = left_box.view()
+            let right = right_box.view()
+
+            if op == .Pipe {
+                // If RHS is `f(a, b)`, prepend `left` as first argument: `f(left, a, b)`.
+                // Otherwise evaluate `right` as unary callable and call `right(left)`.
+                if right.kind is .Call { callee, args } {
+                    ck.pipe_prepend_first_arg.insert(expr.id, true)
+                    let full_args: Vec<Expr> = [left_box.get()]
+                    for i in 0..args.len() {
+                        full_args.push(args[i].clone())
+                    }
+                    return ck.check_call_with_args(
+                        mod_idx,
+                        right.id,
+                        callee.view(),
+                        full_args,
+                        expr.span,
+                        in_propagate,
+                        in_direct_try,
+                        mut locals,
+                        mut fn_ctx,
+                    )
+                }
+                ck.pipe_prepend_first_arg.insert(expr.id, false)
+                let single_args: Vec<Expr> = [left_box.get()]
+                return ck.check_call_with_args(
+                    mod_idx,
+                    expr.id,
+                    right,
+                    single_args,
+                    expr.span,
+                    in_propagate,
+                    in_direct_try,
+                    mut locals,
+                    mut fn_ctx,
+                )
+            }
+
+            if op == .And || op == .Or {
+                let lr = ck.check_expr(mod_idx, left, .Some(.Bool), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(lr.direct_fails, left.span, mut fn_ctx)
+                ck.expect_assignable(lr.ty, .Bool, left.span, .Some(left_box.get()), "in boolean operator")
+                let rr = ck.check_expr(mod_idx, right, .Some(.Bool), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(rr.direct_fails, right.span, mut fn_ctx)
+                ck.expect_assignable(rr.ty, .Bool, right.span, .Some(right_box.get()), "in boolean operator")
+                return CheckResult { ty: .Bool, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+
+            let lr = ck.check_expr(mod_idx, left, .None, false, false, mut locals, mut fn_ctx)
+            ck.enforce_handled_fails(lr.direct_fails, left.span, mut fn_ctx)
+            let rr = ck.check_expr(mod_idx, right, .None, false, false, mut locals, mut fn_ctx)
+            ck.enforce_handled_fails(rr.direct_fails, right.span, mut fn_ctx)
+
+            let lt = ck.unwrap_refinement_base(lr.ty)
+            let rt = ck.unwrap_refinement_base(rr.ty)
+
+            if op == .Eq || op == .Neq {
+                if !unify_ty(mut ck.inf, lt.clone(), rt.clone()) {
+                    let ls = format_ty(ck.inf, lt)
+                    let rs = format_ty(ck.inf, rt)
+                    ck.err(
+                        "E0301",
+                        expr.span,
+                        "Cannot compare '${ls}' and '${rs}' for equality",
+                        "Both sides of '==' / '!=' must have the exact same type (no implicit coercions)",
+                    )
+                } else if !is_equatable_ty(ck.inf, ck.type_defs, lt.clone()) {
+                    let ls = format_ty(ck.inf, lt)
+                    ck.err(
+                        "E0302",
+                        expr.span,
+                        "Structural equality ('==' / '!=') is disallowed on function type '${ls}'",
+                        "Compare data values instead of functions",
+                    )
+                }
+                return CheckResult { ty: .Bool, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+
+            if op == .Lt || op == .Lte || op == .Gt || op == .Gte {
+                if (lt is .Error) || (rt is .Error) {
+                    return CheckResult { ty: .Bool, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+                let ok_ord = match lt {
+                    .Int => rt is .Int,
+                    .Float => rt is .Float,
+                    .Str => rt is .Str,
+                    _ => false,
+                }
+                if !ok_ord {
+                    let ls = format_ty(ck.inf, lt)
+                    let rs = format_ty(ck.inf, rt)
+                    let hint = if (ls == "Int" && rs == "Float") || (ls == "Float" && rs == "Int") {
+                        "Use 'int.to_float' or 'float.round' — Oxide has no implicit numeric coercions"
+                    } else {
+                        "Ordering operators require matching Int, Float, or String operands"
+                    }
+                    ck.err("E0301", expr.span, "Cannot compare '${ls}' and '${rs}'", hint)
+                }
+                return CheckResult { ty: .Bool, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+
+            // Arithmetic: +, -, *, /, %
+            if (lt is .Error) || (rt is .Error) {
+                return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            if op == .Add {
+                match lt {
+                    .Int => if rt is .Int { return CheckResult { ty: .Int, direct_fails: FailsRow.empty(), was_polymorphic_call: false } },
+                    .Float => if rt is .Float { return CheckResult { ty: .Float, direct_fails: FailsRow.empty(), was_polymorphic_call: false } },
+                    .Str => if rt is .Str { return CheckResult { ty: .Str, direct_fails: FailsRow.empty(), was_polymorphic_call: false } },
+                    _ => {},
+                }
+                let ls = format_ty(ck.inf, lt)
+                let rs = format_ty(ck.inf, rt)
+                let hint = if (ls == "Int" && rs == "Float") || (ls == "Float" && rs == "Int") {
+                    "Oxide forbids implicit numeric coercions; use 'int.to_float' or 'float.round'"
+                } else {
+                    "Use matching Int, Float, or String operands with '+'"
+                }
+                ck.err("E0301", expr.span, "Cannot apply '+' to '${ls}' and '${rs}'", hint)
+                return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+
+            // -, *, /, %
+            match lt {
+                .Int => if rt is .Int {
+                    if op == .Div || op == .Mod {
+                        ck.int_div_exprs.insert(expr.id, true)
+                    }
+                    return CheckResult { ty: .Int, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                },
+                .Float => if rt is .Float { return CheckResult { ty: .Float, direct_fails: FailsRow.empty(), was_polymorphic_call: false } },
+                _ => {},
+            }
+            let ls = format_ty(ck.inf, lt)
+            let rs = format_ty(ck.inf, rt)
+            let hint = if (ls == "Int" && rs == "Float") || (ls == "Float" && rs == "Int") {
+                "Oxide forbids implicit numeric coercions; use 'int.to_float' or 'float.round'"
+            } else {
+                "Arithmetic operators require matching Int or Float operands"
+            }
+            ck.err("E0301", expr.span, "Cannot apply arithmetic operator to '${ls}' and '${rs}'", hint)
+            CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Call { callee, args } => {
+            ck.check_call_with_args(
+                mod_idx,
+                expr.id,
+                callee.view(),
+                args,
+                expr.span,
+                in_propagate,
+                in_direct_try,
+                mut locals,
+                mut fn_ctx,
+            )
+        },
+        .Field { target, name, field_span } => {
+            // Check if target is a local variable first (e.g. `let url = ...; url.pathname` or `ev.value`)
+            let is_local_target = match target.view().kind {
+                .Ident(id_n) => lookup_local(locals, id_n) is .Some(_),
+                _ => false,
+            }
+            if !is_local_target {
+                // Imported npm package property (`pathe.sep`)
+                if target.view().kind is .Ident(alias_name) {
+                    let m = mod_idx.to_u64()
+                    if ck.mod_scopes[m].imported_npm.get_cloned(alias_name) is .Some(pkg_spec) {
+                        if ck.dts.npm_modules.get_cloned(pkg_spec) is .Some(nm) {
+                            for pi in 0..nm.props.len() {
+                                if nm.props[pi].snake_name == name || nm.props[pi].js_name == name {
+                                    let (pty, wn, wl) = lower_dts_type(mut ck.inf, ck.dts, nm.props[pi].ty.clone(), 0)
+                                    ck.field_resolutions.insert(
+                                        expr.id,
+                                        .NpmProp { alias: alias_name.clone(), js_prop: nm.props[pi].js_name.clone(), wrap_nullable: wn, wrap_list: wl },
+                                    )
+                                    return CheckResult { ty: pty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                                }
+                            }
+                            // Also allow first-class npm function reference (`list.map(xs, pkg.transform)`)
+                            for fi in 0..nm.fns.len() {
+                                if nm.fns[fi].snake_name == name || nm.fns[fi].js_name == name {
+                                    let ptys: Vec<Ty> = []
+                                    for ai in 0..nm.fns[fi].params.len() {
+                                        let (pt, _, _) = lower_dts_type(mut ck.inf, ck.dts, nm.fns[fi].params[ai].ty.clone(), 0)
+                                        ptys.push(pt)
+                                    }
+                                    let (rty, wn, wl) = lower_dts_type(mut ck.inf, ck.dts, nm.fns[fi].ret.clone(), 0)
+                                    ck.field_resolutions.insert(
+                                        expr.id,
+                                        .NpmProp { alias: alias_name.clone(), js_prop: nm.fns[fi].js_name.clone(), wrap_nullable: wn, wrap_list: wl },
+                                    )
+                                    return CheckResult {
+                                        ty: .Fn { params: ptys, ret: Box.new(rty), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() },
+                                        direct_fails: FailsRow.empty(),
+                                        was_polymorphic_call: false,
+                                    }
+                                }
+                            }
+                            if nm.is_untyped_js {
+                                ck.field_resolutions.insert(
+                                    expr.id,
+                                    .NpmProp { alias: alias_name.clone(), js_prop: name.clone(), wrap_nullable: false, wrap_list: false },
+                                )
+                                return CheckResult { ty: ck.inf.fresh_ty_var(), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                            }
+                            ck.err("E0203", field_span, "npm package '${pkg_spec}' has no property '${name}' in its '.d.ts'", "Check the '.d.ts' exports of '${pkg_spec}'")
+                            return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                        }
+                    }
+                }
+
+                // Non-call field reference (e.g. `string.trim` or `mod.double` passed as a first-class function value!)
+                if ck.resolve_callable_field(mod_idx, target.view(), name, field_span, expr.span) is .Some((rcall, ps, rt, nr, fr, _)) {
+                    match rcall {
+                        .UserFn { mod_idx: tm, fn_name } => {
+                            ck.ident_resolutions.insert(expr.id, .TopFn { mod_idx: tm, fn_name })
+                        },
+                        .BuiltinFn { name: bname } => {
+                            ck.ident_resolutions.insert(expr.id, .BuiltinFnVal { name: bname })
+                        },
+                        .RefinementCheck { type_key } => {
+                            ck.ident_resolutions.insert(expr.id, .BuiltinFnVal { name: "__check__:${type_key}" })
+                        },
+                        .EffectOp { .. } => {
+                            ck.err("E0301", expr.span, "Effect operation must be invoked directly", "Call '${name}(...)' directly or wrap it in 'fn(...) { ... }'")
+                        },
+                        _ => {},
+                    }
+                    return CheckResult {
+                        ty: .Fn { params: ps, ret: Box.new(move rt), needs_row: nr, fails_row: fr },
+                        direct_fails: FailsRow.empty(),
+                        was_polymorphic_call: false,
+                    }
+                }
+            }
+
+            // Evaluate `target` as a value expression and check built-in Web object properties (`URL`, `Event`, `Response`)
+            let tres = ck.check_expr(mod_idx, target.view(), .None, false, false, mut locals, mut fn_ctx)
+            ck.enforce_handled_fails(tres.direct_fails, target.view().span, mut fn_ctx)
+            let rty = ck.inf.resolve_ty(tres.ty)
+            if rty is .Named { type_key, display_name, .. } {
+                if web_type_property(type_key, name) is .Some(prop_ty) {
+                    ck.field_resolutions.insert(expr.id, .WebProp { kind: type_key.clone(), prop: name.clone() })
+                    return CheckResult { ty: prop_ty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                }
+                if dts_iface_name_from_key(ck.dts, type_key) is .Some(iname) {
+                    if ck.dts.interfaces.contains(iname) {
+                        if lookup_dts_prop_in_hierarchy(ck.dts, iname, name) is .Some(dprop) {
+                            let (pty, wn, wl) = lower_dts_type(mut ck.inf, ck.dts, dprop.ty, 0)
+                            ck.field_resolutions.insert(
+                                expr.id,
+                                .DtsProp { js_prop: dprop.js_name, wrap_nullable: wn, wrap_list: wl },
+                            )
+                            return CheckResult { ty: pty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                        }
+                    } else {
+                        ck.field_resolutions.insert(
+                            expr.id,
+                            .DtsProp { js_prop: name.clone(), wrap_nullable: false, wrap_list: false },
+                        )
+                        return CheckResult { ty: ck.inf.fresh_ty_var(), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+                    }
+                }
+                ck.err("E0203", field_span, "Type '${display_name}' has no property '.${name}'", "Check the supported properties of '${display_name}'")
+                return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            if rty is .Error {
+                return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            let ts = format_ty(ck.inf, rty)
+            ck.err("E0203", field_span, "Cannot access '.${name}' on value of type '${ts}'", "Verify property or module function spelling")
+            CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .Case { scrutinee, arms } => {
+            let sres = ck.check_expr(mod_idx, scrutinee.view(), .None, false, false, mut locals, mut fn_ctx)
+            ck.enforce_handled_fails(sres.direct_fails, scrutinee.view().span, mut fn_ctx)
+            let scrut_ty = ck.inf.resolve_ty(sres.ty)
+
+            let result_ty: Ty = match expected {
+                .Some(e) => e.clone(),
+                .None => ck.inf.fresh_ty_var(),
+            }
+
+            let unguarded_rows: Vec<Vec<MatPat>> = []
+            for i in 0..arms.len() {
+                let arm = arms[i]
+                let saved_len = locals.len()
+                ck.check_pattern(mod_idx, arm.pat, scrut_ty.clone(), mut locals)
+                if arm.guard is .Some(g) {
+                    let gres = ck.check_expr(mod_idx, g, .Some(.Bool), false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(gres.direct_fails, g.span, mut fn_ctx)
+                    ck.expect_assignable(gres.ty, .Bool, g.span, .Some(g.clone()), "in 'case' guard")
+                } else {
+                    unguarded_rows.push([lower_mat_pat(arm.pat)])
+                }
+                let bres = ck.check_expr(mod_idx, arm.body, .Some(result_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(bres.direct_fails, arm.body.span, mut fn_ctx)
+                ck.expect_assignable(bres.ty, result_ty.clone(), arm.body.span, .Some(arm.body.clone()), "in 'case' arm ${i + 1}")
+                locals.truncate(saved_len)
+            }
+
+            // Exhaustiveness check (skip if scrutinee already failed typecheck)
+            let resolved_scrut = ck.inf.resolve_ty(scrut_ty)
+            if !(resolved_scrut is .Error) {
+                let cols: Vec<Ty> = [resolved_scrut]
+                if find_missing_witness(ck, unguarded_rows, cols, 0) is .Some(w) {
+                    let miss = if w.len() > 0 { format_mat_pat(w[0]) } else { "_" }
+                    ck.err(
+                        "E0304",
+                        expr.span,
+                        "Non-exhaustive 'case' expression: missing pattern '${miss}'",
+                        "Add a case arm '${miss} -> ...' (note: guarded arms with 'if' do not guarantee coverage)",
+                    )
+                }
+            }
+
+            CheckResult {
+                ty: ck.inf.resolve_ty(result_ty),
+                direct_fails: FailsRow.empty(),
+                was_polymorphic_call: false,
+            }
+        },
+        .Provide { providers, body } => {
+            let saved_prov_len = fn_ctx.provided_needs.len()
+            for i in 0..providers.len() {
+                let pb = providers[i]
+                if ck.lookup_effect(mod_idx, pb.effect_name) is .None {
+                    ck.err(
+                        "E0401",
+                        pb.span,
+                        "Unknown effect '${pb.effect_name}' in 'provide'",
+                        "Declare 'effect ${pb.effect_name} { ... }' or use a standard effect (Console, Fs, Clock, Env, Http)",
+                    )
+                } else {
+                    let exp_h: Ty = .Handler { effect_name: pb.effect_name.clone() }
+                    let pres = ck.check_expr(mod_idx, pb.value, .Some(exp_h.clone()), false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(pres.direct_fails, pb.value.span, mut fn_ctx)
+                    let rpty = ck.inf.resolve_ty(pres.ty)
+                    match rpty {
+                        .Handler { effect_name: got_eff } => {
+                            if !got_eff.is_empty() && got_eff != pb.effect_name {
+                                ck.err(
+                                    "E0404",
+                                    pb.value.span,
+                                    "Provider for effect '${pb.effect_name}' has handler type for '${got_eff}'",
+                                    "Pass a handler implementing '${pb.effect_name}'",
+                                )
+                            }
+                        },
+                        .Error => {},
+                        _ => {
+                            let ts = format_ty(ck.inf, rpty)
+                            ck.err(
+                                "E0404",
+                                pb.value.span,
+                                "Expected handler for effect '${pb.effect_name}', found '${ts}'",
+                                "Provide a handler literal '{ op: fn(...) { ... } }' or built-in mock (e.g. FakeEnv, BufferConsole)",
+                            )
+                        },
+                    }
+                    fn_ctx.provided_needs.push(pb.effect_name.clone())
+                }
+            }
+
+            let bty = ck.check_block(mod_idx, body, expected.clone(), mut locals, mut fn_ctx)
+            fn_ctx.provided_needs.truncate(saved_prov_len)
+            CheckResult { ty: bty, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .JsxFragment { children } => {
+            ck.check_jsx_vnode_children(mod_idx, children, mut locals, mut fn_ctx)
+            ck.jsx_resolutions.insert(expr.id, .IntrinsicHtml { tag: "#fragment" })
+            CheckResult { ty: ty_named_simple("VNode"), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        },
+        .JsxElement { module, tag, tag_is_upper, attrs, children, tag_span, .. } => {
+            ck.check_jsx_element(
+                mod_idx,
+                expr.id,
+                module,
+                tag,
+                tag_is_upper,
+                attrs,
+                children,
+                tag_span,
+                expr.span,
+                in_propagate,
+                in_direct_try,
+                mut locals,
+                mut fn_ctx,
+            )
+        },
+    }
+}
+
+priv fn is_vnode_ty(inf: InferTable, ty: Ty) -> bool {
+    match inf.resolve_ty(ty) {
+        .Named { type_key, .. } => type_key == "VNode",
+        _ => false,
+    }
+}
+
+priv fn is_option_vnode_ty(inf: InferTable, ty: Ty) -> bool {
+    match inf.resolve_ty(ty) {
+        .Named { type_key, args, .. } => type_key == "Option" && args.len() == 1 && is_vnode_ty(inf, args[0]),
+        _ => false,
+    }
+}
+
+priv fn Checker.check_jsx_vnode_children(
+    mut ck: Checker,
+    mod_idx: u32,
+    children: [JsxChild],
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) {
+    let vnode_ty = ty_named_simple("VNode")
+    let list_vnode: Ty = .List(Box.new(vnode_ty.clone()))
+    for i in 0..children.len() {
+        match children[i] {
+            .Element(el) => {
+                let r = ck.check_expr(mod_idx, el, .Some(vnode_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(r.direct_fails, el.span, mut fn_ctx)
+                ck.expect_assignable(r.ty, vnode_ty.clone(), el.span, .Some(el.clone()), "in JSX child element")
+            },
+            .Text { .. } => {},
+            .Expr { expr: ce, span } => {
+                let r = ck.check_expr(mod_idx, ce, .None, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(r.direct_fails, span, mut fn_ctx)
+                let rt = ck.unwrap_refinement_base(r.ty)
+                let ok_child = is_vnode_ty(ck.inf, rt.clone())
+                    || is_option_vnode_ty(ck.inf, rt.clone())
+                    || (rt is .Str) || (rt is .Int) || (rt is .Float) || (rt is .Bool) || (rt is .Nil) || (rt is .Error)
+                if !ok_child {
+                    let ts = format_ty(ck.inf, rt)
+                    ck.err(
+                        "E0301",
+                        span,
+                        "JSX expression child has unsupported type '${ts}'",
+                        "Pass a 'VNode', 'Option(VNode)', 'String', 'Int', 'Float', or spread a list with '{..items}'",
+                    )
+                }
+            },
+            .Spread { expr: se, span } => {
+                let r = ck.check_expr(mod_idx, se, .Some(list_vnode.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(r.direct_fails, span, mut fn_ctx)
+                ck.expect_assignable(r.ty, list_vnode.clone(), span, .Some(se.clone()), "in JSX spread child '{..expr}'")
+            },
+        }
+    }
+}
+
+priv fn Checker.check_jsx_typed_children(
+    mut ck: Checker,
+    mod_idx: u32,
+    children: [JsxChild],
+    elem_ty: Ty,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) {
+    if is_vnode_ty(ck.inf, elem_ty.clone()) {
+        ck.check_jsx_vnode_children(mod_idx, children, mut locals, mut fn_ctx)
+        return
+    }
+    let list_ty: Ty = .List(Box.new(elem_ty.clone()))
+    for i in 0..children.len() {
+        match children[i] {
+            .Element(el) => {
+                let r = ck.check_expr(mod_idx, el, .Some(elem_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(r.direct_fails, el.span, mut fn_ctx)
+                ck.expect_assignable(r.ty, elem_ty.clone(), el.span, .Some(el.clone()), "in JSX child")
+            },
+            .Text { span, .. } => {
+                ck.expect_assignable(.Str, elem_ty.clone(), span, .None, "in JSX text child")
+            },
+            .Expr { expr: ce, span } => {
+                let r = ck.check_expr(mod_idx, ce, .Some(elem_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(r.direct_fails, span, mut fn_ctx)
+                ck.expect_assignable(r.ty, elem_ty.clone(), span, .Some(ce.clone()), "in JSX expression child")
+            },
+            .Spread { expr: se, span } => {
+                let r = ck.check_expr(mod_idx, se, .Some(list_ty.clone()), false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(r.direct_fails, span, mut fn_ctx)
+                ck.expect_assignable(r.ty, list_ty.clone(), span, .Some(se.clone()), "in JSX spread child")
+            },
+        }
+    }
+}
+
+priv fn Checker.resolve_jsx_component(
+    mut ck: Checker,
+    mod_idx: u32,
+    module: Option<str>,
+    tag: str,
+    tag_is_upper: bool,
+    tag_span: Span,
+    locals: [LocalBind],
+) -> Option<(ResolvedCall, Option<FnScheme>, Option<Ty>)> {
+    let m = mod_idx.to_u64()
+    if module is .Some(alias) {
+        if ck.mod_scopes[m].imported_mods.get_cloned(alias) is .Some(target_m) {
+            if ck.mod_scopes[target_m.to_u64()].own_fns.get_cloned(tag) is .Some(scheme) {
+                if !scheme.is_pub {
+                    ck.err("E0204", tag_span, "Component function '${alias}.${tag}' is private", "Mark 'fn ${tag}' with 'pub'")
+                }
+                return .Some((.UserFn { mod_idx: target_m, fn_name: tag.clone() }, .Some(scheme), .None))
+            }
+            ck.err("E0203", tag_span, "Module '${alias}' has no component function '${tag}'", "Check the function name in '${alias}'")
+            return .None
+        }
+        let bmod = ck.mod_scopes[m].imported_builtins.get_cloned(alias) ?? alias.clone()
+        let bkey = "${bmod}.${tag}"
+        if ck.builtin_fns.get_cloned(bkey) is .Some(scheme) {
+            return .Some((.BuiltinFn { name: bkey }, .Some(scheme), .None))
+        }
+        ck.err("E0203", tag_span, "Unknown module '${alias}' in JSX tag '<${alias}.${tag}>'", "Add 'import ${alias}'")
+        return .None
+    }
+
+    if tag_is_upper {
+        let snake = to_snake_case_hint(tag)
+        ck.err(
+            "E0101",
+            tag_span,
+            "JSX component tag '<${tag}>' uses PascalCase, but Oxide functions use snake_case",
+            "Write '<${snake} ... />' to call 'fn ${snake}(...)'",
+        )
+        if ck.mod_scopes[m].own_fns.get_cloned(snake) is .Some(scheme) {
+            return .Some((.UserFn { mod_idx, fn_name: snake }, .Some(scheme), .None))
+        }
+        return .None
+    }
+
+    if lookup_local(locals, tag) is .Some(lty) {
+        return .Some((.ValueCall, .None, .Some(lty)))
+    }
+    if ck.mod_scopes[m].own_fns.get_cloned(tag) is .Some(scheme) {
+        return .Some((.UserFn { mod_idx, fn_name: tag.clone() }, .Some(scheme), .None))
+    }
+    .None
+}
+
+priv fn Checker.check_jsx_element(
+    mut ck: Checker,
+    mod_idx: u32,
+    expr_id: u32,
+    module: Option<str>,
+    tag: str,
+    tag_is_upper: bool,
+    attrs: [JsxAttr],
+    children: [JsxChild],
+    tag_span: Span,
+    full_span: Span,
+    in_propagate: bool,
+    in_direct_try: bool,
+    mut locals: Vec<LocalBind>,
+    mut fn_ctx: FnContext,
+) -> CheckResult {
+    // 1. Check if `<tag ...>` resolves to an Oxide component function or local callable
+    if ck.resolve_jsx_component(mod_idx, module.clone(), tag, tag_is_upper, tag_span, locals) is .Some((rcall, scheme_opt, local_ty_opt)) {
+        if scheme_opt is .Some(scheme) {
+            let (param_tys, ret_ty, needs_row, fails_row, poly) = ck.instantiate_scheme(scheme.clone())
+            let pnames = scheme.param_names
+            let used_attrs: Vec<bool> = []
+            for _ in 0..attrs.len() {
+                used_attrs.push(false)
+            }
+            let arg_sources: Vec<JsxArgSource> = []
+            let used_children = false
+
+            for pi in 0..param_tys.len() {
+                let pname = if pi < pnames.len() { pnames[pi].clone() } else { "arg${pi}" }
+                let pty = param_tys[pi].clone()
+
+                // Look for matching attribute `pname=...`
+                let found_attr: Option<u64> = .None
+                for ai in 0..attrs.len() {
+                    if attrs[ai].name == pname {
+                        found_attr = .Some(ai)
+                        used_attrs[ai] = true
+                        break
+                    }
+                }
+
+                if found_attr is .Some(ai) {
+                    if attrs[ai].value is .Some(aval) {
+                        let ares = ck.check_expr(mod_idx, aval, .Some(pty.clone()), false, false, mut locals, mut fn_ctx)
+                        ck.enforce_handled_fails(ares.direct_fails, attrs[ai].span, mut fn_ctx)
+                        ck.expect_assignable(ares.ty, pty, attrs[ai].span, .Some(aval.clone()), "in JSX prop '${pname}'")
+                    } else {
+                        ck.expect_assignable(.Bool, pty, attrs[ai].span, .None, "in boolean JSX prop '${pname}'")
+                    }
+                    arg_sources.push(.Attr(ai.to_u32()))
+                    continue
+                }
+
+                if pname == "children" {
+                    used_children = true
+                    let elem_ty = ck.inf.fresh_ty_var()
+                    if !unify_ty(mut ck.inf, .List(Box.new(elem_ty.clone())), pty.clone()) {
+                        let ps = format_ty(ck.inf, pty)
+                        ck.err("E0307", tag_span, "Component '${tag}' parameter 'children' must be 'List(...)', found '${ps}'", "Change 'children' parameter type to 'List(VNode)'")
+                    }
+                    if children.len() == 0 {
+                        arg_sources.push(.DefaultEmptyList)
+                    } else {
+                        let resolved_elem = ck.inf.resolve_ty(elem_ty)
+                        ck.check_jsx_typed_children(mod_idx, children, resolved_elem, mut locals, mut fn_ctx)
+                        arg_sources.push(.Children)
+                    }
+                    continue
+                }
+
+                // Omitted `Option(T)` prop defaults to `.None`
+                let rpty = ck.inf.resolve_ty(pty.clone())
+                let is_opt = match rpty {
+                    .Named { type_key, .. } => type_key == "Option",
+                    _ => false,
+                }
+                if is_opt {
+                    arg_sources.push(.DefaultNone)
+                    continue
+                }
+
+                let ps = format_ty(ck.inf, rpty)
+                ck.err(
+                    "E0307",
+                    tag_span,
+                    "Missing required prop '${pname}: ${ps}' on JSX component '<${tag}>'",
+                    "Pass '${pname}={...}' on '<${tag}>' or change '${pname}' to 'Option(${ps})'",
+                )
+                arg_sources.push(.DefaultNone)
+            }
+
+            for ai in 0..attrs.len() {
+                if !used_attrs[ai] {
+                    let valid_list = ""
+                    for pi in 0..pnames.len() {
+                        if pi > 0 { valid_list.push(", ") }
+                        valid_list.push(pnames[pi])
+                    }
+                    ck.err(
+                        "E0307",
+                        attrs[ai].span,
+                        "Unknown prop '${attrs[ai].name}' on component '<${tag}>'",
+                        "Valid props for '${tag}' are: ${valid_list}",
+                    )
+                }
+            }
+
+            if children.len() > 0 && !used_children {
+                ck.err(
+                    "E0307",
+                    full_span,
+                    "Component '<${tag}>' does not accept children",
+                    "Add a 'children: List(VNode)' parameter to 'fn ${tag}' or make '<${tag} ... />' self-closing",
+                )
+            }
+
+            let rneeds = ck.inf.resolve_needs(needs_row)
+            for i in 0..rneeds.effects.len() {
+                ck.check_need_satisfied(fn_ctx, rneeds.effects[i], full_span)
+            }
+
+            ck.jsx_resolutions.insert(expr_id, .ComponentCall { target: rcall, arg_sources })
+
+            let rfails = ck.inf.resolve_fails(fails_row)
+            let rret = ck.inf.resolve_ty(ret_ty)
+            if in_propagate || in_direct_try {
+                return CheckResult { ty: rret, direct_fails: rfails, was_polymorphic_call: poly }
+            }
+            ck.enforce_handled_fails(rfails, full_span, mut fn_ctx)
+            return CheckResult { ty: rret, direct_fails: FailsRow.empty(), was_polymorphic_call: poly }
+        }
+
+        // Local closure / function parameter called via JSX: pass attributes in written order + children if present
+        if local_ty_opt is .Some(lty) {
+            let rlty = ck.inf.resolve_ty(lty)
+            let arg_sources: Vec<JsxArgSource> = []
+            let actual_tys: Vec<Ty> = []
+            for ai in 0..attrs.len() {
+                if attrs[ai].value is .Some(aval) {
+                    let ares = ck.check_expr(mod_idx, aval, .None, false, false, mut locals, mut fn_ctx)
+                    ck.enforce_handled_fails(ares.direct_fails, attrs[ai].span, mut fn_ctx)
+                    actual_tys.push(ares.ty)
+                } else {
+                    actual_tys.push(.Bool)
+                }
+                arg_sources.push(.Attr(ai.to_u32()))
+            }
+            if children.len() > 0 {
+                ck.check_jsx_vnode_children(mod_idx, children, mut locals, mut fn_ctx)
+                actual_tys.push(.List(Box.new(ty_named_simple("VNode"))))
+                arg_sources.push(.Children)
+            }
+            ck.jsx_resolutions.insert(expr_id, .ComponentCall { target: .ValueCall, arg_sources })
+            if rlty is .Fn { params, ret, needs_row, fails_row } {
+                if params.len() != actual_tys.len() {
+                    ck.err("E0303", full_span, "JSX closure '<${tag}>' expects ${params.len()} prop(s), found ${actual_tys.len()}", "Match the closure parameter count")
+                } else {
+                    for i in 0..params.len() {
+                        ck.expect_assignable(actual_tys[i].clone(), params[i].clone(), full_span, .None, "in JSX prop")
+                    }
+                }
+                let rneeds = ck.inf.resolve_needs(needs_row)
+                for i in 0..rneeds.effects.len() {
+                    ck.check_need_satisfied(fn_ctx, rneeds.effects[i], full_span)
+                }
+                let rfails = ck.inf.resolve_fails(fails_row)
+                let rret = ck.inf.resolve_ty(ret.get())
+                if in_propagate || in_direct_try {
+                    return CheckResult { ty: rret, direct_fails: rfails, was_polymorphic_call: false }
+                }
+                ck.enforce_handled_fails(rfails, full_span, mut fn_ctx)
+                return CheckResult { ty: rret, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+            }
+            ck.err("E0301", tag_span, "Cannot use non-function local '${tag}' as JSX tag", "Use a function or HTML tag")
+            return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+        }
+    }
+
+    if (module is .Some(_)) || tag_is_upper {
+        return CheckResult { ty: .Error, direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+    }
+
+    // 2. Intrinsic HTML / SVG element (`<div class="..." on_click={...}>...</div>`)
+    for ai in 0..attrs.len() {
+        let aname = attrs[ai].name
+        if attrs[ai].value is .Some(aval) {
+            let is_camel_ev = aname.starts_with("on") && aname.len() > 2 && aname.byte(2) >= 'A' && aname.byte(2) <= 'Z'
+            let is_event = aname.starts_with("on_") || aname.starts_with("on-") || is_camel_ev
+            if is_event {
+                let exp_ev_fn: Option<Ty> = match aval.kind {
+                    .FnLit { params: fp, .. } => {
+                        if fp.len() == 1 {
+                            .Some(.Fn {
+                                params: [ty_named_simple("Event")],
+                                ret: Box.new(.Nil),
+                                needs_row: NeedsRow { effects: [], row_var: .Some(ck.inf.fresh_needs_var()) },
+                                fails_row: FailsRow.empty(),
+                            })
+                        } else {
+                            .None
+                        }
+                    },
+                    _ => .None,
+                }
+                let ares = ck.check_expr(mod_idx, aval, exp_ev_fn, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(ares.direct_fails, attrs[ai].span, mut fn_ctx)
+                let rt = ck.inf.resolve_ty(ares.ty)
+                match rt {
+                    .Fn { params, ret, .. } => {
+                        if params.len() > 1 {
+                            ck.err("E0301", attrs[ai].span, "Event handler '${aname}' must take 0 arguments or 1 'Event' argument", "Write 'fn(ev: Event) -> Nil { ... }' or 'fn() -> Nil { ... }'")
+                        } else if params.len() == 1 {
+                            ck.expect_assignable(params[0].clone(), ty_named_simple("Event"), attrs[ai].span, .None, "in event handler '${aname}' parameter")
+                        }
+                        ck.expect_assignable(ret.get(), .Nil, attrs[ai].span, .None, "in event handler '${aname}' return type")
+                    },
+                    .Error => {},
+                    _ => {
+                        let ts = format_ty(ck.inf, rt)
+                        ck.err("E0301", attrs[ai].span, "Event attribute '${aname}' expects a function, found '${ts}'", "Pass 'fn(ev: Event) -> Nil { ... }' or 'fn() -> Nil { ... }'")
+                    },
+                }
+            } else {
+                let ares = ck.check_expr(mod_idx, aval, .None, false, false, mut locals, mut fn_ctx)
+                ck.enforce_handled_fails(ares.direct_fails, attrs[ai].span, mut fn_ctx)
+                let rt = ck.unwrap_refinement_base(ares.ty)
+                let is_opt_str = match rt {
+                    .Named { type_key, args, .. } => type_key == "Option" && args.len() == 1 && (ck.inf.resolve_ty(args[0]) is .Str),
+                    _ => false,
+                }
+                let ok_attr = (rt is .Str) || (rt is .Bool) || (rt is .Int) || (rt is .Float) || is_opt_str || (rt is .Error)
+                if !ok_attr {
+                    let ts = format_ty(ck.inf, rt)
+                    ck.err(
+                        "E0301",
+                        attrs[ai].span,
+                        "HTML attribute '${aname}' expects String, Bool, Int, Float, or Option(String), found '${ts}'",
+                        "Convert '${aname}' to a String or Option(String)",
+                    )
+                }
+            }
+        }
+    }
+
+    ck.check_jsx_vnode_children(mod_idx, children, mut locals, mut fn_ctx)
+    ck.jsx_resolutions.insert(expr_id, .IntrinsicHtml { tag: tag.clone() })
+    CheckResult { ty: ty_named_simple("VNode"), direct_fails: FailsRow.empty(), was_polymorphic_call: false }
+}
+
+priv fn fn_ok(move t: Ty) -> Ty { t }
+
+pub fn check_program(move loaded: LoadedProgram) -> CheckedProgram {
+    let ck = Checker {
+        sm: SourceMap { files: loaded.sm.files.clone(), contents: loaded.sm.contents.clone() },
+        inf: InferTable.new(),
+        dts: move loaded.dts,
+        mod_scopes: [],
+        type_defs: Map.new<str, TypeDef>(),
+        refinements: Map.new<str, RefinementDef>(),
+        effect_defs: Map.new<str, EffectDef>(),
+        builtin_fns: Map.new<str, FnScheme>(),
+        call_resolutions: Map.new<u32, ResolvedCall>(),
+        ident_resolutions: Map.new<u32, ResolvedIdent>(),
+        jsx_resolutions: Map.new<u32, ResolvedJsx>(),
+        field_resolutions: Map.new<u32, ResolvedField>(),
+        pipe_prepend_first_arg: Map.new<u32, bool>(),
+        propagate_is_result: Map.new<u32, bool>(),
+        int_div_exprs: Map.new<u32, bool>(),
+        diags: move loaded.diagnostics,
+    }
+
+    register_prelude(mut ck)
+
+    for _ in 0..loaded.modules.len() {
+        ck.mod_scopes.push(ModScope.new())
+    }
+
+    // Check each module in topological order (dependencies before dependents)
+    for m_i in 0..loaded.modules.len() {
+        let mod_idx = m_i.to_u32()
+        let lm = loaded.modules[m_i]
+
+        // 0. Register resolved imports in module scope
+        for imp_i in 0..lm.resolved_imports.len() {
+            let ri = lm.resolved_imports[imp_i]
+            if ri.target_mod_idx is .Some(tidx) {
+                ck.mod_scopes[m_i].imported_mods.insert(ri.alias.clone(), tidx)
+            } else if ri.builtin_mod is .Some(bmod) {
+                ck.mod_scopes[m_i].imported_builtins.insert(ri.alias.clone(), bmod.clone())
+            } else if (ri.npm_spec is .Some(spec)) && !ri.is_ambient_dts {
+                ck.mod_scopes[m_i].imported_npm.insert(ri.alias.clone(), spec.clone())
+            }
+        }
+
+        // 1a. Pre-register type names (so mutually recursive types / variants resolve)
+        for item_i in 0..lm.module.items.len() {
+            if lm.module.items[item_i] is .Type(td) {
+                let tkey = "m${mod_idx}::${td.name}"
+                if ck.mod_scopes[m_i].own_types.contains(td.name) {
+                    ck.err("E0205", td.span, "Duplicate type declaration '${td.name}'", "Rename or remove the duplicate 'type ${td.name}'")
+                    continue
+                }
+                let is_ref = match td.kind {
+                    .Alias { refinement, .. } => refinement is .Some(_),
+                    .Sum(_) => false,
+                }
+                ck.mod_scopes[m_i].own_types.insert(td.name.clone(), tkey.clone())
+                ck.type_defs.insert(
+                    tkey.clone(),
+                    TypeDef {
+                        key: tkey,
+                        name: td.name.clone(),
+                        mod_idx: .Some(mod_idx),
+                        is_pub: td.is_pub,
+                        type_params: td.params.clone(),
+                        variants: [],
+                        alias_target: .None,
+                        is_refined: is_ref,
+                        span: td.span,
+                    },
+                )
+            }
+        }
+
+        // 1b. Pre-register effect names and operations
+        for item_i in 0..lm.module.items.len() {
+            if lm.module.items[item_i] is .Effect(ed) {
+                let ops: Vec<EffectOpSig> = []
+                for op_i in 0..ed.ops.len() {
+                    let op = ed.ops[op_i]
+                    let pnames: Vec<str> = []
+                    let ptys: Vec<Ty> = []
+                    for pi in 0..op.params.len() {
+                        pnames.push(op.params[pi].name.clone())
+                        let pt: Ty = match op.params[pi].ty {
+                            .Some(te) => ck.lower_type_expr(mod_idx, te, [], [], []),
+                            .None => .Error,
+                        }
+                        ptys.push(move pt)
+                    }
+                    let rty = ck.lower_type_expr(mod_idx, op.ret, [], [], [])
+                    let fr = ck.lower_fails_set(mod_idx, op.effects.fails_set, [], [])
+                    ops.push(EffectOpSig {
+                        name: op.name.clone(),
+                        param_names: pnames,
+                        param_types: ptys,
+                        ret_ty: move rty,
+                        fails_row: fr,
+                        span: op.span,
+                    })
+                }
+                let def = EffectDef {
+                    name: ed.name.clone(),
+                    mod_idx: .Some(mod_idx),
+                    is_pub: ed.is_pub,
+                    ops,
+                    span: ed.span,
+                }
+                ck.mod_scopes[m_i].own_effects.insert(ed.name.clone(), def.clone())
+                ck.effect_defs.insert(ed.name.clone(), move def)
+            }
+        }
+
+        // 1c. Populate type bodies (variants, aliases, refinements)
+        for item_i in 0..lm.module.items.len() {
+            if lm.module.items[item_i] is .Type(td) {
+                let tkey = "m${mod_idx}::${td.name}"
+                match td.kind {
+                    .Sum(variants) => {
+                        let vdefs: Vec<VariantDef> = []
+                        for vi in 0..variants.len() {
+                            let vd = variants[vi]
+                            let ftys: Vec<Ty> = []
+                            for fi in 0..vd.fields.len() {
+                                ftys.push(ck.lower_type_expr(mod_idx, vd.fields[fi], td.params, [], []))
+                            }
+                            vdefs.push(VariantDef { name: vd.name.clone(), field_types: ftys, span: vd.span })
+                        }
+                        if ck.type_defs.get_cloned(tkey) is .Some(existing) {
+                            let updated = TypeDef { variants: vdefs, ..existing }
+                            ck.type_defs.insert(tkey.clone(), move updated)
+                        }
+                    },
+                    .Alias { target, refinement } => {
+                        let base_ty = ck.lower_type_expr(mod_idx, target, td.params, [], [])
+                        if ck.type_defs.get_cloned(tkey) is .Some(existing) {
+                            let updated = TypeDef { alias_target: .Some(base_ty.clone()), ..existing }
+                            ck.type_defs.insert(tkey.clone(), move updated)
+                        }
+                        if refinement is .Some(pred_e) {
+                            ck.refinements.insert(
+                                tkey.clone(),
+                                RefinementDef {
+                                    type_key: tkey,
+                                    type_name: td.name.clone(),
+                                    mod_idx,
+                                    base_ty,
+                                    pred: pred_e.clone(),
+                                },
+                            )
+                        }
+                    },
+                }
+            }
+        }
+
+        // 1d. Register function signatures
+        for item_i in 0..lm.module.items.len() {
+            if lm.module.items[item_i] is .Fn(fd) {
+                if ck.mod_scopes[m_i].own_fns.contains(fd.name) {
+                    ck.err("E0205", fd.span, "Duplicate function declaration '${fd.name}'", "Rename or remove the duplicate 'fn ${fd.name}'")
+                    continue
+                }
+                let tvs = fd.type_params.clone()
+                let nvs: Vec<str> = []
+                let fvs: Vec<str> = []
+                for pi in 0..fd.params.len() {
+                    if fd.params[pi].ty is .Some(te) {
+                        collect_type_expr_vars(te, mut tvs, mut nvs, mut fvs)
+                    }
+                }
+                collect_type_expr_vars(fd.ret, mut tvs, mut nvs, mut fvs)
+                collect_effect_clause_vars(fd.effects, mut tvs, mut nvs, mut fvs)
+
+                let pnames: Vec<str> = []
+                let ptys: Vec<Ty> = []
+                for pi in 0..fd.params.len() {
+                    pnames.push(fd.params[pi].name.clone())
+                    let pt: Ty = match fd.params[pi].ty {
+                        .Some(te) => ck.lower_type_expr(mod_idx, te, tvs, nvs, fvs),
+                        .None => .Error,
+                    }
+                    ptys.push(move pt)
+                }
+                let rty = ck.lower_type_expr(mod_idx, fd.ret, tvs, nvs, fvs)
+                let nr = ck.lower_needs_set(mod_idx, fd.effects.needs_set, nvs)
+                let fr = ck.lower_fails_set(mod_idx, fd.effects.fails_set, tvs, fvs)
+
+                ck.mod_scopes[m_i].own_fns.insert(
+                    fd.name.clone(),
+                    FnScheme {
+                        mod_idx: .Some(mod_idx),
+                        name: fd.name.clone(),
+                        is_pub: fd.is_pub,
+                        type_vars: tvs,
+                        needs_vars: nvs,
+                        fails_vars: fvs,
+                        param_names: pnames,
+                        params: ptys,
+                        ret: move rty,
+                        needs_row: nr,
+                        fails_row: fr,
+                        span: fd.span,
+                    },
+                )
+            }
+        }
+
+        // 2a. Typecheck `where` refinement predicates (must be pure Bool with `self: BaseType`)
+        for item_i in 0..lm.module.items.len() {
+            if lm.module.items[item_i] is .Type(td) {
+                let tkey = "m${mod_idx}::${td.name}"
+                if ck.refinements.get_cloned(tkey) is .Some(rdef) {
+                    let r_locals: Vec<LocalBind> = [LocalBind { name: "self", ty: rdef.base_ty.clone() }]
+                    let r_ctx = FnContext {
+                        label: "where(${rdef.type_name})",
+                        is_test: false,
+                        ambient_needs: [],
+                        provided_needs: [],
+                        ambient_fails: [],
+                        allow_any_fails: false,
+                        try_depth: 0,
+                        try_caught_fails: [],
+                    }
+                    let pres = ck.check_expr(mod_idx, rdef.pred, .Some(.Bool), false, false, mut r_locals, mut r_ctx)
+                    ck.enforce_handled_fails(pres.direct_fails, rdef.pred.span, mut r_ctx)
+                    ck.expect_assignable(pres.ty, .Bool, rdef.pred.span, .Some(rdef.pred.clone()), "in 'where' predicate of '${rdef.type_name}'")
+                }
+            }
+        }
+
+        // 2b. Typecheck function bodies & test blocks
+        for item_i in 0..lm.module.items.len() {
+            match lm.module.items[item_i] {
+                .Fn(fd) => {
+                    if ck.mod_scopes[m_i].own_fns.get_cloned(fd.name) is .Some(scheme) {
+                        let locals: Vec<LocalBind> = []
+                        for pi in 0..fd.params.len() {
+                            if pi < scheme.params.len() {
+                                locals.push(LocalBind { name: fd.params[pi].name.clone(), ty: scheme.params[pi].clone() })
+                            }
+                        }
+                        let fn_ctx = FnContext {
+                            label: fd.name.clone(),
+                            is_test: false,
+                            ambient_needs: scheme.needs_row.effects.clone(),
+                            provided_needs: [],
+                            ambient_fails: scheme.fails_row.errors.clone(),
+                            allow_any_fails: false,
+                            try_depth: 0,
+                            try_caught_fails: [],
+                        }
+                        let body_ty = ck.check_block(mod_idx, fd.body, .Some(scheme.ret.clone()), mut locals, mut fn_ctx)
+                        let tail_opt: Option<Expr> = match fd.body.tail {
+                            .Some(tb) => .Some(tb.get()),
+                            .None => .None,
+                        }
+                        let ret_span = match fd.body.tail {
+                            .Some(tb) => tb.view().span,
+                            .None => fd.body.span,
+                        }
+                        ck.expect_assignable(body_ty, scheme.ret, ret_span, tail_opt, "in return value of '${fd.name}'")
+                    }
+                },
+                .Test(td) => {
+                    let locals: Vec<LocalBind> = []
+                    let fn_ctx = FnContext {
+                        label: td.name.clone(),
+                        is_test: true,
+                        ambient_needs: [],
+                        provided_needs: [],
+                        ambient_fails: [],
+                        allow_any_fails: true,
+                        try_depth: 0,
+                        try_caught_fails: [],
+                    }
+                    let _ = ck.check_block(mod_idx, td.body, .None, mut locals, mut fn_ctx)
+                },
+                _ => {},
+            }
+        }
+    }
+
+    CheckedProgram {
+        sm: move loaded.sm,
+        modules: move loaded.modules,
+        root_idx: loaded.root_idx,
+        type_defs: move ck.type_defs,
+        refinements: move ck.refinements,
+        effect_defs: move ck.effect_defs,
+        call_resolutions: move ck.call_resolutions,
+        ident_resolutions: move ck.ident_resolutions,
+        jsx_resolutions: move ck.jsx_resolutions,
+        field_resolutions: move ck.field_resolutions,
+        pipe_prepend_first_arg: move ck.pipe_prepend_first_arg,
+        propagate_is_result: move ck.propagate_is_result,
+        int_div_exprs: move ck.int_div_exprs,
+        diagnostics: move ck.diags,
+    }
+}

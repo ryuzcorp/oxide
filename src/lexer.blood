@@ -1,0 +1,925 @@
+namespace oxide
+
+pub enum LexStrSeg {
+    Text(str),
+    ExprSrc {
+        src: str,
+        base_offset: u32,
+        base_line: u32,
+        base_col: u32,
+    },
+}
+
+pub enum TokenKind {
+    // Keywords
+    Pub,
+    Import,
+    As,
+    Type,
+    Effect,
+    Fn,
+    Let,
+    Assert,
+    Case,
+    If,
+    Needs,
+    Fails,
+    Provide,
+    Try,
+    Fail,
+    Test,
+    Where,
+    True,
+    False,
+    Nil,
+
+    // Identifiers & literals
+    Underscore,
+    Ident(str),
+    TypeIdent(str),
+    IntLit { raw: str, uval: u64 },
+    FloatLit { raw: str, value: f64 },
+    StringLit { raw: str, multiline: bool, segments: Vec<LexStrSeg> },
+
+    // Delimiters & operators
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Colon,
+    Question,
+    Dot,
+    DotDot,
+    Arrow,
+    Pipe,
+    Eq,
+    EqEq,
+    BangEq,
+    Bang,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    AndAnd,
+    OrOr,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Eof,
+}
+
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    pub newline_before: bool,
+}
+
+pub struct LexOutput {
+    pub tokens: Vec<Token>,
+    pub comments: Vec<Comment>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+priv struct Lexer {
+    src: str,
+    file_id: u32,
+    base_offset: u32,
+    pos: u64,
+    line: u32,
+    col: u32,
+    tokens: Vec<Token>,
+    comments: Vec<Comment>,
+    diags: Vec<Diagnostic>,
+}
+
+priv fn slice_str(s: str, a: u64, b: u64) -> str {
+    let v: view str = s[a..b]
+    v.to_owned()
+}
+
+priv fn is_ascii_lower(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+priv fn is_ascii_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_ident_continue(b: u8) -> bool {
+    is_ascii_lower(b) || is_ascii_upper(b) || is_ascii_digit(b) || b == '_'
+}
+
+pub fn to_snake_case_hint(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_ascii_upper(b) {
+            if i > 0 && s.byte(i - 1) != '_' {
+                out.push_byte('_')
+            }
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move out)? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn Lexer.at_end(lx: Lexer) -> bool {
+    lx.pos >= lx.src.len()
+}
+
+priv fn Lexer.peek(lx: Lexer) -> u8 {
+    if lx.pos < lx.src.len() {
+        lx.src.byte(lx.pos)
+    } else {
+        0
+    }
+}
+
+priv fn Lexer.peek_at(lx: Lexer, offset: u64) -> u8 {
+    let idx = lx.pos + offset
+    if idx < lx.src.len() {
+        lx.src.byte(idx)
+    } else {
+        0
+    }
+}
+
+priv fn utf8_char_len(b: u8) -> u64 {
+    if b < 0x80 {
+        1
+    } else if (b & 0xE0) == 0xC0 {
+        2
+    } else if (b & 0xF0) == 0xE0 {
+        3
+    } else {
+        4
+    }
+}
+
+priv fn Lexer.advance_char(mut lx: Lexer) -> u8 {
+    let b = lx.src.byte(lx.pos)
+    if b == '\n' {
+        lx.pos = lx.pos + 1
+        lx.line = lx.line + 1
+        lx.col = 1
+    } else {
+        let step = utf8_char_len(b)
+        let next = lx.pos + step
+        lx.pos = if next <= lx.src.len() { next } else { lx.src.len() }
+        lx.col = lx.col + 1
+    }
+    b
+}
+
+priv fn Lexer.cur_offset(lx: Lexer) -> u32 {
+    lx.base_offset + lx.pos.to_u32()
+}
+
+priv fn Lexer.make_span(lx: Lexer, start: u32, line: u32, col: u32) -> Span {
+    Span {
+        file_id: lx.file_id,
+        line,
+        col,
+        start,
+        end: lx.cur_offset(),
+    }
+}
+
+priv fn strip_multiline_indent(move segments: Vec<LexStrSeg>) -> Vec<LexStrSeg> {
+    if segments.len() == 0 {
+        return move segments
+    }
+    // 1. Strip opening \n or \r\n from first Text segment if present.
+    if segments[0] is .Text(first_txt) {
+        if first_txt.starts_with("\n") {
+            let trimmed = slice_str(first_txt, 1, first_txt.len())
+            segments[0] = .Text(trimmed)
+        } else if first_txt.starts_with("\r\n") {
+            let trimmed = slice_str(first_txt, 2, first_txt.len())
+            segments[0] = .Text(trimmed)
+        }
+    }
+
+    // 2. Check if closing """ sat on its own indented line in the last Text segment.
+    let last_idx = segments.len() - 1
+    let closing_indent: Option<u64> = .None
+    if segments[last_idx] is .Text(last_txt) {
+        let i = last_txt.len()
+        let only_ws = true
+        let ws_count: u64 = 0
+        let found_nl = false
+        let nl_pos: u64 = 0
+        loop (k: u64 = i) {
+            if k == 0 {
+                break
+            }
+            let prev = k - 1
+            let b = last_txt.byte(prev)
+            if b == ' ' || b == '\t' {
+                ws_count = ws_count + 1
+                continue(prev)
+            } else if b == '\n' {
+                found_nl = true
+                nl_pos = prev
+                break
+            } else {
+                only_ws = false
+                break
+            }
+        }
+        if found_nl && only_ws {
+            let cut_end = if nl_pos > 0 && last_txt.byte(nl_pos - 1) == '\r' { nl_pos - 1 } else { nl_pos }
+            let trimmed_end = slice_str(last_txt, 0, cut_end)
+            segments[last_idx] = .Text(trimmed_end)
+            closing_indent = .Some(ws_count)
+        }
+    }
+
+    // 3. Compute minimum leading whitespace across all non-empty lines.
+    let min_indent: Option<u64> = .None
+    let at_line_start = true
+    let cur_ws: u64 = 0
+    for seg_i in 0..segments.len() {
+        match segments[seg_i] {
+            .Text(txt) => {
+                for bi in 0..txt.len() {
+                    let b = txt.byte(bi)
+                    if b == '\n' {
+                        at_line_start = true
+                        cur_ws = 0
+                    } else if at_line_start && (b == ' ' || b == '\t') {
+                        cur_ws = cur_ws + 1
+                    } else if at_line_start && b == '\r' {
+                        // ignore CR before LF
+                    } else if at_line_start {
+                        min_indent = match min_indent {
+                            .None => .Some(cur_ws),
+                            .Some(m) => .Some(if cur_ws < m { cur_ws } else { m }),
+                        }
+                        at_line_start = false
+                    }
+                }
+            },
+            .ExprSrc { .. } => {
+                if at_line_start {
+                    min_indent = match min_indent {
+                        .None => .Some(cur_ws),
+                        .Some(m) => .Some(if cur_ws < m { cur_ws } else { m }),
+                    }
+                    at_line_start = false
+                }
+            },
+        }
+    }
+
+    let strip_n: u64 = match min_indent {
+        .None => 0,
+        .Some(m) => m,
+    }
+
+    if strip_n == 0 {
+        return move segments
+    }
+
+    // 4. Strip up to strip_n leading spaces/tabs at start of each line.
+    let out: Vec<LexStrSeg> = []
+    let line_start = true
+    let stripped_on_line: u64 = 0
+    for seg in move segments {
+        match move seg {
+            .Text(txt) => {
+                let buf = std.bytes.Bytes.with_capacity(txt.len())
+                for bi in 0..txt.len() {
+                    let b = txt.byte(bi)
+                    if b == '\n' {
+                        buf.push_byte('\n')
+                        line_start = true
+                        stripped_on_line = 0
+                    } else if line_start && (b == ' ' || b == '\t') && stripped_on_line < strip_n {
+                        stripped_on_line = stripped_on_line + 1
+                    } else {
+                        if b != '\r' {
+                            line_start = false
+                        }
+                        buf.push_byte(b)
+                    }
+                }
+                let s = try { std.bytes.Bytes.into_str(move buf)? } catch { std.Malformed { .. } => "" }
+                out.push(.Text(s))
+            },
+            .ExprSrc { src, base_offset, base_line, base_col } => {
+                line_start = false
+                out.push(.ExprSrc { src, base_offset, base_line, base_col })
+            },
+        }
+    }
+    out
+}
+
+priv fn Lexer.scan_interp_expr(mut lx: Lexer, sm: SourceMap) -> Option<LexStrSeg> {
+    // Assumes `${` has just been consumed.
+    let expr_pos = lx.pos
+    let base_offset = lx.cur_offset()
+    let base_line = lx.line
+    let base_col = lx.col
+    let brace_depth: u32 = 1
+
+    while !lx.at_end() && brace_depth > 0 {
+        let b = lx.peek()
+        if b == '{' {
+            lx.advance_char()
+            brace_depth = brace_depth + 1
+        } else if b == '}' {
+            brace_depth = brace_depth - 1
+            if brace_depth == 0 {
+                let expr_end = lx.pos
+                lx.advance_char() // consume closing '}'
+                let slice = slice_str(lx.src, expr_pos, expr_end)
+                return .Some(.ExprSrc {
+                    src: slice,
+                    base_offset,
+                    base_line,
+                    base_col,
+                })
+            }
+            lx.advance_char()
+        } else if b == '"' {
+            // Skip nested string literal inside interpolation
+            if lx.peek_at(1) == '"' && lx.peek_at(2) == '"' {
+                lx.advance_char()
+                lx.advance_char()
+                lx.advance_char()
+                while !lx.at_end() {
+                    if lx.peek() == '\\' {
+                        lx.advance_char()
+                        if !lx.at_end() {
+                            lx.advance_char()
+                        }
+                    } else if lx.peek() == '"' && lx.peek_at(1) == '"' && lx.peek_at(2) == '"' {
+                        lx.advance_char()
+                        lx.advance_char()
+                        lx.advance_char()
+                        break
+                    } else {
+                        lx.advance_char()
+                    }
+                }
+            } else {
+                lx.advance_char()
+                while !lx.at_end() && lx.peek() != '"' {
+                    if lx.peek() == '\\' {
+                        lx.advance_char()
+                        if !lx.at_end() {
+                            lx.advance_char()
+                        }
+                    } else {
+                        lx.advance_char()
+                    }
+                }
+                if !lx.at_end() {
+                    lx.advance_char()
+                }
+            }
+        } else if b == '/' && lx.peek_at(1) == '/' {
+            while !lx.at_end() && lx.peek() != '\n' {
+                lx.advance_char()
+            }
+        } else {
+            lx.advance_char()
+        }
+    }
+
+    let sp = Span {
+        file_id: lx.file_id,
+        line: base_line,
+        col: base_col,
+        start: base_offset,
+        end: lx.cur_offset(),
+    }
+    lx.diags.push(make_error(
+        sm,
+        "E0100",
+        sp,
+        "Unterminated string interpolation '$${...}'",
+        "Add a closing '}' to finish the interpolated expression",
+    ))
+    .None
+}
+
+priv fn Lexer.scan_string(mut lx: Lexer, sm: SourceMap, start: u32, line: u32, col: u32, newline_before: bool) {
+    let raw_start = lx.pos
+    let multiline = lx.peek() == '"' && lx.peek_at(1) == '"' && lx.peek_at(2) == '"'
+    if multiline {
+        lx.advance_char()
+        lx.advance_char()
+        lx.advance_char()
+    } else {
+        lx.advance_char()
+    }
+
+    let segments: Vec<LexStrSeg> = []
+    let cur = std.bytes.Bytes.new()
+    let closed = false
+
+    while !lx.at_end() {
+        let b = lx.peek()
+        if multiline {
+            if b == '"' && lx.peek_at(1) == '"' && lx.peek_at(2) == '"' {
+                lx.advance_char()
+                lx.advance_char()
+                lx.advance_char()
+                closed = true
+                break
+            }
+        } else {
+            if b == '"' {
+                lx.advance_char()
+                closed = true
+                break
+            }
+            if b == '\n' {
+                break
+            }
+        }
+
+        if b == '\\' {
+            let esc_start = lx.cur_offset()
+            let esc_line = lx.line
+            let esc_col = lx.col
+            lx.advance_char()
+            if lx.at_end() {
+                break
+            }
+            let esc = lx.advance_char()
+            match esc {
+                'n' => cur.push_byte('\n'),
+                'r' => cur.push_byte('\r'),
+                't' => cur.push_byte('\t'),
+                '\\' => cur.push_byte('\\'),
+                '"' => cur.push_byte('"'),
+                '$' => cur.push_byte('$'),
+                '0' => cur.push_byte(0),
+                _ => {
+                    let sp = lx.make_span(esc_start, esc_line, esc_col)
+                    lx.diags.push(make_error(
+                        sm,
+                        "E0100",
+                        sp,
+                        "Invalid escape sequence in string literal",
+                        "Supported escapes are \\n, \\r, \\t, \\\\, \\\", \\$, and \\0",
+                    ))
+                    cur.push_byte(esc)
+                },
+            }
+        } else if b == '$' && lx.peek_at(1) == '{' {
+            let text_part = try { cur.to_str()? } catch { std.Malformed { .. } => "" }
+            cur.clear()
+            segments.push(.Text(text_part))
+            lx.advance_char() // '$'
+            lx.advance_char() // '{'
+            if lx.scan_interp_expr(sm) is .Some(expr_seg) {
+                segments.push(move expr_seg)
+            }
+        } else {
+            let ch_start = lx.pos
+            lx.advance_char()
+            let ch_end = lx.pos
+            let slice: view str = lx.src[ch_start..ch_end]
+            cur.push_str(slice)
+        }
+    }
+
+    if !closed {
+        let sp = lx.make_span(start, line, col)
+        let delim = if multiline { "\"\"\"" } else { "\"" }
+        lx.diags.push(make_error(
+            sm,
+            "E0100",
+            sp,
+            "Unterminated string literal",
+            "Close the string literal with ${delim}",
+        ))
+    }
+
+    let tail_text = try { std.bytes.Bytes.into_str(move cur)? } catch { std.Malformed { .. } => "" }
+    if segments.len() == 0 || !tail_text.is_empty() {
+        segments.push(.Text(tail_text))
+    }
+
+    let final_segments = if multiline {
+        strip_multiline_indent(move segments)
+    } else {
+        move segments
+    }
+
+    let raw = slice_str(lx.src, raw_start, lx.pos)
+    let span = lx.make_span(start, line, col)
+    lx.tokens.push(Token {
+        kind: .StringLit { raw, multiline, segments: move final_segments },
+        span,
+        newline_before,
+    })
+}
+
+priv fn strip_underscores(raw: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let ch = raw.byte(i)
+        if ch != '_' {
+            b.push_byte(ch)
+        }
+    }
+    try { std.bytes.Bytes.into_str(move b)? } catch { std.Malformed { .. } => "0" }
+}
+
+priv fn Lexer.scan_number(mut lx: Lexer, sm: SourceMap, start: u32, line: u32, col: u32, newline_before: bool) {
+    let num_start = lx.pos
+    while !lx.at_end() && (is_ascii_digit(lx.peek()) || lx.peek() == '_') {
+        lx.advance_char()
+    }
+    let is_float = false
+    if lx.peek() == '.' && is_ascii_digit(lx.peek_at(1)) {
+        is_float = true
+        lx.advance_char() // '.'
+        while !lx.at_end() && (is_ascii_digit(lx.peek()) || lx.peek() == '_') {
+            lx.advance_char()
+        }
+        if lx.peek() == 'e' || lx.peek() == 'E' {
+            let next1 = lx.peek_at(1)
+            let next2 = lx.peek_at(2)
+            if is_ascii_digit(next1) || ((next1 == '+' || next1 == '-') && is_ascii_digit(next2)) {
+                lx.advance_char()
+                if lx.peek() == '+' || lx.peek() == '-' {
+                    lx.advance_char()
+                }
+                while !lx.at_end() && (is_ascii_digit(lx.peek()) || lx.peek() == '_') {
+                    lx.advance_char()
+                }
+            }
+        }
+    }
+
+    let raw = slice_str(lx.src, num_start, lx.pos)
+    let clean = strip_underscores(raw)
+    let span = lx.make_span(start, line, col)
+
+    if is_float {
+        let val = try {
+            std.num.parse_f64(clean)?
+        } catch {
+            std.Malformed { .. } => {
+                lx.diags.push(make_error(
+                    sm,
+                    "E0100",
+                    span,
+                    "Invalid Float literal '${raw}'",
+                    "Write a valid IEEE-754 64-bit float such as '3.14' or '-0.5'",
+                ))
+                0.0
+            },
+        }
+        lx.tokens.push(Token {
+            kind: .FloatLit { raw, value: val },
+            span,
+            newline_before,
+        })
+    } else {
+        let uval = try {
+            std.num.parse_u64(clean)?
+        } catch {
+            _ => {
+                lx.diags.push(make_error(
+                    sm,
+                    "E0100",
+                    span,
+                    "Integer literal '${raw}' overflows 64-bit signed Int",
+                    "Use an integer within [-9223372036854775808, 9223372036854775807]",
+                ))
+                0u64
+            },
+        }
+        lx.tokens.push(Token {
+            kind: .IntLit { raw, uval },
+            span,
+            newline_before,
+        })
+    }
+}
+
+priv fn keyword_or_ident(word: str) -> Option<TokenKind> {
+    if word == "_" { return .Some(.Underscore) }
+    if word == "pub" { return .Some(.Pub) }
+    if word == "import" { return .Some(.Import) }
+    if word == "as" { return .Some(.As) }
+    if word == "type" { return .Some(.Type) }
+    if word == "effect" { return .Some(.Effect) }
+    if word == "fn" { return .Some(.Fn) }
+    if word == "let" { return .Some(.Let) }
+    if word == "assert" { return .Some(.Assert) }
+    if word == "case" { return .Some(.Case) }
+    if word == "if" { return .Some(.If) }
+    if word == "needs" { return .Some(.Needs) }
+    if word == "fails" { return .Some(.Fails) }
+    if word == "provide" { return .Some(.Provide) }
+    if word == "try" { return .Some(.Try) }
+    if word == "fail" { return .Some(.Fail) }
+    if word == "test" { return .Some(.Test) }
+    if word == "where" { return .Some(.Where) }
+    if word == "True" { return .Some(.True) }
+    if word == "False" { return .Some(.False) }
+    if word == "Nil" { return .Some(.Nil) }
+    .None
+}
+
+pub fn lex_with_offset(
+    sm: SourceMap,
+    file_id: u32,
+    src: str,
+    base_offset: u32,
+    start_line: u32,
+    start_col: u32,
+) -> LexOutput {
+    let lx = Lexer {
+        src: src.clone(),
+        file_id,
+        base_offset,
+        pos: 0,
+        line: start_line,
+        col: start_col,
+        tokens: [],
+        comments: [],
+        diags: [],
+    }
+
+    let utf8_ok = try {
+        std.bytes.validate_utf8(src)?
+        true
+    } catch {
+        std.Malformed { at } => {
+            let sp = Span {
+                file_id,
+                line: 1,
+                col: 1,
+                start: base_offset + at.to_u32(),
+                end: base_offset + at.to_u32() + 1,
+            }
+            lx.diags.push(make_error(
+                sm,
+                "E0100",
+                sp,
+                "Invalid UTF-8 byte sequence at offset ${at}",
+                "Encode all Oxide (.ox) source files in valid UTF-8",
+            ))
+            false
+        },
+    }
+    if !utf8_ok {
+        lx.tokens.push(Token {
+            kind: .Eof,
+            span: Span { file_id, line: 1, col: 1, start: base_offset, end: base_offset },
+            newline_before: true,
+        })
+        return LexOutput {
+            tokens: move lx.tokens,
+            comments: move lx.comments,
+            diagnostics: move lx.diags,
+        }
+    }
+
+    let saw_newline = true
+    while !lx.at_end() {
+        let b = lx.peek()
+        if b == ' ' || b == '\t' || b == '\r' {
+            lx.advance_char()
+            continue
+        }
+        if b == '\n' {
+            lx.advance_char()
+            saw_newline = true
+            continue
+        }
+        if b == '/' && lx.peek_at(1) == '/' {
+            let c_start = lx.cur_offset()
+            let c_line = lx.line
+            let c_col = lx.col
+            let raw_start = lx.pos
+            while !lx.at_end() && lx.peek() != '\n' {
+                lx.advance_char()
+            }
+            let c_text = slice_str(lx.src, raw_start, lx.pos)
+            let c_trimmed = if c_text.ends_with("\r") {
+                slice_str(c_text, 0, c_text.len() - 1)
+            } else {
+                c_text
+            }
+            lx.comments.push(Comment {
+                text: c_trimmed,
+                span: lx.make_span(c_start, c_line, c_col),
+                trailing: !saw_newline,
+            })
+            continue
+        }
+
+        let start = lx.cur_offset()
+        let line = lx.line
+        let col = lx.col
+        let nl = saw_newline
+        saw_newline = false
+
+        if is_ascii_lower(b) || b == '_' {
+            let id_start = lx.pos
+            let has_upper = false
+            while !lx.at_end() && is_ident_continue(lx.peek()) {
+                if is_ascii_upper(lx.peek()) {
+                    has_upper = true
+                }
+                lx.advance_char()
+            }
+            let word = slice_str(lx.src, id_start, lx.pos)
+            let span = lx.make_span(start, line, col)
+            if keyword_or_ident(word) is .Some(kw) {
+                lx.tokens.push(Token { kind: move kw, span, newline_before: nl })
+            } else {
+                if has_upper {
+                    let suggested = to_snake_case_hint(word)
+                    lx.diags.push(make_error(
+                        sm,
+                        "E0101",
+                        span,
+                        "Identifier '${word}' must be snake_case; uppercase letters are not allowed in value, function, module, or type-variable names",
+                        "Rename '${word}' to '${suggested}'",
+                    ))
+                }
+                lx.tokens.push(Token { kind: .Ident(word), span, newline_before: nl })
+            }
+            continue
+        }
+
+        if is_ascii_upper(b) {
+            let id_start = lx.pos
+            while !lx.at_end() && is_ident_continue(lx.peek()) {
+                lx.advance_char()
+            }
+            let word = slice_str(lx.src, id_start, lx.pos)
+            let span = lx.make_span(start, line, col)
+            if keyword_or_ident(word) is .Some(kw) {
+                lx.tokens.push(Token { kind: move kw, span, newline_before: nl })
+            } else {
+                lx.tokens.push(Token { kind: .TypeIdent(word), span, newline_before: nl })
+            }
+            continue
+        }
+
+        if is_ascii_digit(b) {
+            lx.scan_number(sm, start, line, col, nl)
+            continue
+        }
+
+        if b == '"' {
+            lx.scan_string(sm, start, line, col, nl)
+            continue
+        }
+
+        // Punctuation and operators
+        lx.advance_char()
+        let next = lx.peek()
+        let kind: Option<TokenKind> = match b {
+            '(' => .Some(.LParen),
+            ')' => .Some(.RParen),
+            '{' => .Some(.LBrace),
+            '}' => .Some(.RBrace),
+            '[' => .Some(.LBracket),
+            ']' => .Some(.RBracket),
+            ',' => .Some(.Comma),
+            ':' => .Some(.Colon),
+            '?' => .Some(.Question),
+            '+' => .Some(.Plus),
+            '*' => .Some(.Star),
+            '/' => .Some(.Slash),
+            '%' => .Some(.Percent),
+            '.' => {
+                if next == '.' {
+                    lx.advance_char()
+                    .Some(.DotDot)
+                } else {
+                    .Some(.Dot)
+                }
+            },
+            '-' => {
+                if next == '>' {
+                    lx.advance_char()
+                    .Some(.Arrow)
+                } else {
+                    .Some(.Minus)
+                }
+            },
+            '|' => {
+                if next == '>' {
+                    lx.advance_char()
+                    .Some(.Pipe)
+                } else if next == '|' {
+                    lx.advance_char()
+                    .Some(.OrOr)
+                } else {
+                    .None
+                }
+            },
+            '&' => {
+                if next == '&' {
+                    lx.advance_char()
+                    .Some(.AndAnd)
+                } else {
+                    .None
+                }
+            },
+            '=' => {
+                if next == '=' {
+                    lx.advance_char()
+                    .Some(.EqEq)
+                } else {
+                    .Some(.Eq)
+                }
+            },
+            '!' => {
+                if next == '=' {
+                    lx.advance_char()
+                    .Some(.BangEq)
+                } else {
+                    .Some(.Bang)
+                }
+            },
+            '<' => {
+                if next == '=' {
+                    lx.advance_char()
+                    .Some(.LtEq)
+                } else {
+                    .Some(.Lt)
+                }
+            },
+            '>' => {
+                if next == '=' {
+                    lx.advance_char()
+                    .Some(.GtEq)
+                } else {
+                    .Some(.Gt)
+                }
+            },
+            _ => .None,
+        }
+
+        let span = lx.make_span(start, line, col)
+        if kind is .Some(k) {
+            lx.tokens.push(Token { kind: move k, span, newline_before: nl })
+        } else if b == ';' {
+            lx.diags.push(make_error(
+                sm,
+                "E0102",
+                span,
+                "Semicolons are not used in Oxide",
+                "Remove ';' — line breaks and block structure delimit statements",
+            ))
+        } else {
+            lx.diags.push(make_error(
+                sm,
+                "E0100",
+                span,
+                "Unexpected character in source",
+                "Remove or replace this character with valid Oxide syntax",
+            ))
+        }
+    }
+
+    let eof_off = lx.cur_offset()
+    lx.tokens.push(Token {
+        kind: .Eof,
+        span: Span {
+            file_id,
+            line: lx.line,
+            col: lx.col,
+            start: eof_off,
+            end: eof_off,
+        },
+        newline_before: saw_newline,
+    })
+
+    LexOutput {
+        tokens: move lx.tokens,
+        comments: move lx.comments,
+        diagnostics: move lx.diags,
+    }
+}
+
+pub fn lex(sm: SourceMap, file_id: u32, src: str) -> LexOutput {
+    lex_with_offset(sm, file_id, src, 0, 1, 1)
+}

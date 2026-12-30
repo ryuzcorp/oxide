@@ -1,0 +1,1985 @@
+namespace oxide
+
+pub struct ParseOutput {
+    pub module: Module,
+    pub next_expr_id: u32,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+priv struct Parser {
+    sm: SourceMap,
+    file_id: u32,
+    tokens: Vec<Token>,
+    pos: u64,
+    paren_depth: u32,
+    next_expr_id: u32,
+    diags: Vec<Diagnostic>,
+}
+
+priv fn Parser.cur(p: Parser) -> view Token {
+    if p.pos < p.tokens.len() {
+        p.tokens[p.pos]
+    } else {
+        p.tokens[p.tokens.len() - 1]
+    }
+}
+
+priv fn Parser.peek_at(p: Parser, offset: u64) -> view Token {
+    let idx = p.pos + offset
+    if idx < p.tokens.len() {
+        p.tokens[idx]
+    } else {
+        p.tokens[p.tokens.len() - 1]
+    }
+}
+
+priv fn Parser.at_eof(p: Parser) -> bool {
+    p.cur().kind is .Eof
+}
+
+priv fn Parser.prev_span(p: Parser) -> Span {
+    if p.pos > 0 {
+        p.tokens[p.pos - 1].span
+    } else {
+        p.cur().span
+    }
+}
+
+priv fn Parser.advance(mut p: Parser) -> Span {
+    let sp = p.cur().span
+    if p.pos + 1 < p.tokens.len() {
+        p.pos = p.pos + 1
+    }
+    sp
+}
+
+priv fn Parser.cur_span(p: Parser) -> Span {
+    if p.pos < p.tokens.len() {
+        p.tokens[p.pos].span
+    } else {
+        p.tokens[p.tokens.len() - 1].span
+    }
+}
+
+priv fn Parser.alloc_expr(mut p: Parser, move kind: ExprKind, span: Span) -> Expr {
+    let id = p.next_expr_id
+    p.next_expr_id = p.next_expr_id + 1
+    Expr { id, kind: move kind, span }
+}
+
+priv fn Parser.err(mut p: Parser, code: str, span: Span, message: str, hint: str) {
+    p.diags.push(make_error(p.sm, code, span, message, hint))
+}
+
+priv fn token_desc(k: TokenKind) -> str {
+    match k {
+        .Pub => "'pub'",
+        .Import => "'import'",
+        .As => "'as'",
+        .Type => "'type'",
+        .Effect => "'effect'",
+        .Fn => "'fn'",
+        .Let => "'let'",
+        .Assert => "'assert'",
+        .Case => "'case'",
+        .If => "'if'",
+        .Needs => "'needs'",
+        .Fails => "'fails'",
+        .Provide => "'provide'",
+        .Try => "'try'",
+        .Fail => "'fail'",
+        .Test => "'test'",
+        .Where => "'where'",
+        .True => "'True'",
+        .False => "'False'",
+        .Nil => "'Nil'",
+        .Underscore => "'_'",
+        .Ident(s) => "identifier '${s}'",
+        .TypeIdent(s) => "type identifier '${s}'",
+        .IntLit { raw, .. } => "integer '${raw}'",
+        .FloatLit { raw, .. } => "float '${raw}'",
+        .StringLit { .. } => "string literal",
+        .LParen => "'('",
+        .RParen => "')'",
+        .LBrace => "'{'",
+        .RBrace => "'}'",
+        .LBracket => "'['",
+        .RBracket => "']'",
+        .Comma => "','",
+        .Colon => "':'",
+        .Question => "'?'",
+        .Dot => "'.'",
+        .DotDot => "'..'",
+        .Arrow => "'->'",
+        .Pipe => "'|>'",
+        .Eq => "'='",
+        .EqEq => "'=='",
+        .BangEq => "'!='",
+        .Bang => "'!'",
+        .Lt => "'<'",
+        .LtEq => "'<='",
+        .Gt => "'>'",
+        .GtEq => "'>='",
+        .AndAnd => "'&&'",
+        .OrOr => "'||'",
+        .Plus => "'+'",
+        .Minus => "'-'",
+        .Star => "'*'",
+        .Slash => "'/'",
+        .Percent => "'%'",
+        .Eof => "end of file",
+    }
+}
+
+priv fn Parser.expect_ident(mut p: Parser, context: str) -> (str, Span) {
+    let sp = p.cur().span
+    if p.cur().kind is .Ident(s) {
+        let out = s.clone()
+        p.advance()
+        return (out, sp)
+    }
+    if p.cur().kind is .TypeIdent(s) {
+        let out = s.clone()
+        let hint_s = to_snake_case_hint(out)
+        p.err(
+            "E0101",
+            sp,
+            "Expected snake_case identifier for ${context}, found PascalCase '${out}'",
+            "Rename '${out}' to '${hint_s}'",
+        )
+        p.advance()
+        return (out, sp)
+    }
+    let got = token_desc(p.cur().kind)
+    p.err(
+        "E0102",
+        sp,
+        "Expected snake_case identifier for ${context}, found ${got}",
+        "Provide a valid snake_case identifier (e.g. 'my_value')",
+    )
+    ("_error", sp)
+}
+
+priv fn Parser.expect_type_ident(mut p: Parser, context: str) -> (str, Span) {
+    let sp = p.cur().span
+    if p.cur().kind is .TypeIdent(s) {
+        let out = s.clone()
+        p.advance()
+        return (out, sp)
+    }
+    if p.cur().kind is .Ident(s) {
+        let out = s.clone()
+        p.err(
+            "E0101",
+            sp,
+            "Expected PascalCase name for ${context}, found snake_case '${out}'",
+            "Capitalize '${out}' to PascalCase (types, variants, and effects must start with A-Z)",
+        )
+        p.advance()
+        return (out, sp)
+    }
+    let got = token_desc(p.cur().kind)
+    p.err(
+        "E0102",
+        sp,
+        "Expected PascalCase name for ${context}, found ${got}",
+        "Provide a valid PascalCase name (e.g. 'MyType')",
+    )
+    ("ErrorType", sp)
+}
+
+priv fn Parser.expect_lparen(mut p: Parser, ctx: str) -> Span {
+    let sp = p.cur().span
+    if p.cur().kind is .LParen {
+        p.paren_depth = p.paren_depth + 1
+        return p.advance()
+    }
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected '(' ${ctx}, found ${got}", "Add '(' here")
+    sp
+}
+
+priv fn Parser.expect_rparen(mut p: Parser, ctx: str) -> Span {
+    let sp = p.cur().span
+    if p.cur().kind is .RParen {
+        if p.paren_depth > 0 {
+            p.paren_depth = p.paren_depth - 1
+        }
+        return p.advance()
+    }
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected ')' ${ctx}, found ${got}", "Add ')' to close '${ctx}'")
+    if p.paren_depth > 0 {
+        p.paren_depth = p.paren_depth - 1
+    }
+    sp
+}
+
+priv fn Parser.expect_lbrace(mut p: Parser, ctx: str) -> Span {
+    let sp = p.cur().span
+    if p.cur().kind is .LBrace {
+        return p.advance()
+    }
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected '{' ${ctx}, found ${got}", "Add '{' to open ${ctx}")
+    sp
+}
+
+priv fn Parser.expect_rbrace(mut p: Parser, ctx: str) -> Span {
+    let sp = p.cur().span
+    if p.cur().kind is .RBrace {
+        return p.advance()
+    }
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected '}' to close ${ctx}, found ${got}", "Add '}' here")
+    sp
+}
+
+priv fn Parser.expect_arrow(mut p: Parser, ctx: str) -> Span {
+    let sp = p.cur().span
+    if p.cur().kind is .Arrow {
+        return p.advance()
+    }
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected '->' ${ctx}, found ${got}", "Add '->' followed by the result")
+    sp
+}
+
+priv fn Parser.expect_eq(mut p: Parser, ctx: str) -> Span {
+    let sp = p.cur().span
+    if p.cur().kind is .Eq {
+        return p.advance()
+    }
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected '=' ${ctx}, found ${got}", "Use '=' in ${ctx}")
+    sp
+}
+
+priv fn Parser.parse_type_params(mut p: Parser) -> Vec<str> {
+    let params: Vec<str> = []
+    if !(p.cur().kind is .LParen) {
+        return params
+    }
+    p.expect_lparen("for type parameters")
+    while !(p.cur().kind is .RParen) && !p.at_eof() {
+        let sp = p.cur().span
+        if p.cur().kind is .Ident(name) {
+            params.push(name.clone())
+            p.advance()
+        } else if p.cur().kind is .TypeIdent(name) {
+            let owned_name = name.clone()
+            let lowered = to_snake_case_hint(owned_name)
+            params.push(owned_name)
+            p.err(
+                "E0101",
+                sp,
+                "Type variable '${params[params.len() - 1]}' should be snake_case",
+                "Use lowercase snake_case '${lowered}' for type variables",
+            )
+            p.advance()
+        } else {
+            let got = token_desc(p.cur().kind)
+            p.err("E0102", sp, "Expected type parameter name, found ${got}", "Write a snake_case type variable like 'a'")
+            break
+        }
+        if p.cur().kind is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    p.expect_rparen("type parameters")
+    params
+}
+
+priv fn Parser.has_explicit_fn_type_params(p: Parser) -> bool {
+    // True if we see `( ident { , ident } ) (` with no `:` inside the first parens.
+    if !(p.cur().kind is .LParen) {
+        return false
+    }
+    let i: u64 = 1
+    if p.peek_at(i).kind is .RParen {
+        // `() (` -> empty type params followed by param list, vs `() ->` -> empty param list!
+        return p.peek_at(i + 1).kind is .LParen
+    }
+    loop (idx: u64 = i) {
+        let k = p.peek_at(idx).kind
+        let is_id = match k {
+            .Ident(_) => true,
+            .TypeIdent(_) => true,
+            _ => false,
+        }
+        if !is_id {
+            return false
+        }
+        let after = p.peek_at(idx + 1).kind
+        if after is .Comma {
+            continue(idx + 2)
+        } else if after is .RParen {
+            return p.peek_at(idx + 2).kind is .LParen
+        } else {
+            return false
+        }
+    }
+}
+
+priv fn Parser.parse_effect_set_body(mut p: Parser, clause_name: str) -> EffectSet {
+    let sp = p.cur().span
+    if p.cur().kind is .LBrace {
+        let open_sp = p.advance()
+        let items: Vec<TypeExpr> = []
+        while !(p.cur().kind is .RBrace) && !p.at_eof() {
+            items.push(p.parse_type_expr())
+            if p.cur().kind is .Comma {
+                p.advance()
+            } else {
+                break
+            }
+        }
+        let end_sp = p.expect_rbrace("${clause_name} clause")
+        return .List { items, span: Span.merge(open_sp, end_sp) }
+    }
+    if p.cur().kind is .Ident(v) {
+        let name = v.clone()
+        p.advance()
+        return .Var { name, span: sp }
+    }
+    if p.cur().kind is .TypeIdent(tname) {
+        let name = tname.clone()
+        p.err(
+            "E0102",
+            sp,
+            "Concrete effect '${name}' in '${clause_name}' must be wrapped in braces",
+            "Write '${clause_name} { ${name} }' (braces are only omitted for lowercase effect variables like '${clause_name} e')",
+        )
+        let ty = p.parse_type_expr()
+        return .List { items: [move ty], span: sp }
+    }
+    let got = token_desc(p.cur().kind)
+    p.err(
+        "E0102",
+        sp,
+        "Expected '{ ... }' or effect variable after '${clause_name}', found ${got}",
+        "Write '${clause_name} { EffectName }' or '${clause_name} e'",
+    )
+    .Empty
+}
+
+priv fn Parser.parse_effect_clause(mut p: Parser) -> EffectClause {
+    let needs_set: EffectSet = .Empty
+    let fails_set: EffectSet = .Empty
+    if p.cur().kind is .Needs {
+        p.advance()
+        needs_set = p.parse_effect_set_body("needs")
+    }
+    if p.cur().kind is .Fails {
+        p.advance()
+        fails_set = p.parse_effect_set_body("fails")
+    }
+    if (needs_set is .Empty) && (p.cur().kind is .Needs) {
+        let sp = p.cur().span
+        p.err(
+            "E0102",
+            sp,
+            "'needs' clause must appear before 'fails' clause",
+            "Put 'needs { ... }' before 'fails { ... }' in the function signature",
+        )
+        p.advance()
+        needs_set = p.parse_effect_set_body("needs")
+    }
+    EffectClause { needs_set, fails_set }
+}
+
+priv fn Parser.parse_type_list_in_parens(mut p: Parser) -> Vec<TypeExpr> {
+    let list: Vec<TypeExpr> = []
+    p.expect_lparen("in type")
+    while !(p.cur().kind is .RParen) && !p.at_eof() {
+        list.push(p.parse_type_expr())
+        if p.cur().kind is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    p.expect_rparen("type arguments")
+    list
+}
+
+priv fn Parser.parse_type_expr(mut p: Parser) -> TypeExpr {
+    let start_sp = p.cur().span
+    if p.cur().kind is .Nil {
+        p.advance()
+        return TypeExpr {
+            kind: .Named { module: .None, name: "Nil", args: [] },
+            span: start_sp,
+        }
+    }
+    if p.cur().kind is .Fn {
+        p.advance()
+        let params = p.parse_type_list_in_parens()
+        p.expect_arrow("in function type")
+        let ret = p.parse_type_expr()
+        let effects = p.parse_effect_clause()
+        let end_sp = p.prev_span()
+        return TypeExpr {
+            kind: .Fn { params, ret: Box.new(move ret), effects },
+            span: Span.merge(start_sp, end_sp),
+        }
+    }
+    if p.cur().kind is .TypeIdent(tname) {
+        let name = tname.clone()
+        p.advance()
+        let args = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+            p.parse_type_list_in_parens()
+        } else {
+            []
+        }
+        let end_sp = p.prev_span()
+        return TypeExpr {
+            kind: .Named { module: .None, name, args },
+            span: Span.merge(start_sp, end_sp),
+        }
+    }
+    if p.cur().kind is .Ident(iname) {
+        let name = iname.clone()
+        p.advance()
+        if (p.cur().kind is .Dot) && (p.peek_at(1).kind is .TypeIdent(_)) {
+            p.advance() // '.'
+            let (tname, _) = p.expect_type_ident("qualified type")
+            let args = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+                p.parse_type_list_in_parens()
+            } else {
+                []
+            }
+            let end_sp = p.prev_span()
+            return TypeExpr {
+                kind: .Named { module: .Some(name), name: tname, args },
+                span: Span.merge(start_sp, end_sp),
+            }
+        }
+        return TypeExpr {
+            kind: .Var(name),
+            span: start_sp,
+        }
+    }
+
+    let got = token_desc(p.cur().kind)
+    p.err(
+        "E0102",
+        start_sp,
+        "Expected type expression, found ${got}",
+        "Write a type like 'Int', 'String', 'Option(a)', or 'fn(a) -> b'",
+    )
+    p.advance()
+    TypeExpr {
+        kind: .Named { module: .None, name: "Nil", args: [] },
+        span: start_sp,
+    }
+}
+
+priv fn Parser.parse_param_list(mut p: Parser, require_types: bool) -> Vec<Param> {
+    let params: Vec<Param> = []
+    p.expect_lparen("for parameter list")
+    while !(p.cur().kind is .RParen) && !p.at_eof() {
+        let (name, name_sp) = p.expect_ident("parameter")
+        let ty: Option<TypeExpr> = if p.cur().kind is .Colon {
+            p.advance()
+            .Some(p.parse_type_expr())
+        } else if require_types {
+            let cur_sp = p.cur_span()
+            p.err(
+                "E0102",
+                cur_sp,
+                "Parameter '${name}' requires an explicit type annotation",
+                "Write '${name}: Type' (e.g. '${name}: Int')",
+            )
+            .None
+        } else {
+            .None
+        }
+        let end_sp = p.prev_span()
+        params.push(Param {
+            name,
+            ty: move ty,
+            span: Span.merge(name_sp, end_sp),
+        })
+        if p.cur().kind is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    p.expect_rparen("parameter list")
+    params
+}
+
+priv fn Parser.parse_import_decl(mut p: Parser) -> ImportDecl {
+    let start_sp = p.advance() // 'import'
+    let path: Vec<str> = []
+    let package_spec: Option<str> = .None
+
+    if p.cur().kind is .StringLit { .. } {
+        let sp = p.cur_span()
+        let spec_str: str = match p.cur().kind {
+            .StringLit { segments, .. } => {
+                if segments.len() == 1 {
+                    match segments[0] {
+                        .Text(t) => t.clone(),
+                        .ExprSrc { .. } => {
+                            p.err("E0102", sp, "Import specifier cannot use string interpolation", "Write a static package name like 'import \"pkg\" as pkg'")
+                            ""
+                        },
+                    }
+                } else if segments.len() == 0 {
+                    ""
+                } else {
+                    p.err("E0102", sp, "Import specifier cannot use string interpolation", "Write a static package name like 'import \"pkg\" as pkg'")
+                    ""
+                }
+            },
+            _ => "",
+        }
+        p.advance()
+        package_spec = .Some(spec_str)
+    } else {
+        let (first, _) = p.expect_ident("module path")
+        path.push(first)
+        while p.cur().kind is .Dot {
+            p.advance()
+            let (seg, _) = p.expect_ident("module path segment")
+            path.push(seg)
+        }
+    }
+
+    let alias: Option<str> = if p.cur().kind is .As {
+        p.advance()
+        let (al, _) = p.expect_ident("import alias")
+        .Some(al)
+    } else {
+        .None
+    }
+    let end_sp = p.prev_span()
+    ImportDecl {
+        path,
+        package_spec,
+        alias,
+        span: Span.merge(start_sp, end_sp),
+    }
+}
+
+priv fn Parser.parse_type_decl(mut p: Parser, is_pub: bool, pub_sp: Option<Span>) -> TypeDecl {
+    let kw_sp = p.advance() // 'type'
+    let start_sp = pub_sp ?? kw_sp
+    let (name, _) = p.expect_type_ident("type declaration")
+    let params = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+        p.parse_type_params()
+    } else {
+        []
+    }
+
+    if p.cur().kind is .Eq {
+        p.advance()
+        let target = p.parse_type_expr()
+        let refinement: Option<Expr> = if p.cur().kind is .Where {
+            p.advance()
+            .Some(p.parse_expr(0))
+        } else {
+            .None
+        }
+        let end_sp = p.prev_span()
+        return TypeDecl {
+            is_pub,
+            name,
+            params,
+            kind: .Alias { target, refinement },
+            span: Span.merge(start_sp, end_sp),
+        }
+    }
+
+    p.expect_lbrace("for sum type variants")
+    let variants: Vec<VariantDecl> = []
+    while !(p.cur().kind is .RBrace) && !p.at_eof() {
+        let v_start = p.cur().span
+        if p.cur().kind is .Dot {
+            p.err(
+                "E0102",
+                v_start,
+                "Variant declarations inside 'type { ... }' do not take a leading '.'",
+                "Remove '.' in the type definition (leading '.' is used in expressions and patterns)",
+            )
+            p.advance()
+        }
+        let (vname, vsp) = p.expect_type_ident("variant declaration")
+        let fields = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+            p.parse_type_list_in_parens()
+        } else {
+            []
+        }
+        if p.cur().kind is .Comma {
+            p.advance()
+        }
+        let vend = p.prev_span()
+        variants.push(VariantDecl {
+            name: vname,
+            fields,
+            span: Span.merge(vsp, vend),
+        })
+    }
+    let end_sp = p.expect_rbrace("type '${name}'")
+    TypeDecl {
+        is_pub,
+        name,
+        params,
+        kind: .Sum(variants),
+        span: Span.merge(start_sp, end_sp),
+    }
+}
+
+priv fn Parser.parse_effect_decl(mut p: Parser, is_pub: bool, pub_sp: Option<Span>) -> EffectDecl {
+    let kw_sp = p.advance() // 'effect'
+    let start_sp = pub_sp ?? kw_sp
+    let (name, _) = p.expect_type_ident("effect declaration")
+    p.expect_lbrace("for effect operations")
+    let ops: Vec<OpDecl> = []
+    while !(p.cur().kind is .RBrace) && !p.at_eof() {
+        let op_start = p.cur().span
+        if p.cur().kind is .Fn {
+            p.advance()
+        } else {
+            let got = token_desc(p.cur().kind)
+            p.err("E0102", op_start, "Expected 'fn' for effect operation, found ${got}", "Declare effect operations as 'fn op_name(...) -> ReturnType'")
+            break
+        }
+        let (op_name, _) = p.expect_ident("effect operation")
+        let params = p.parse_param_list(true)
+        p.expect_arrow("for effect operation '${op_name}'")
+        let ret = p.parse_type_expr()
+        let effects = p.parse_effect_clause()
+        let op_end = p.prev_span()
+        ops.push(OpDecl {
+            name: op_name,
+            params,
+            ret,
+            effects,
+            span: Span.merge(op_start, op_end),
+        })
+    }
+    let end_sp = p.expect_rbrace("effect '${name}'")
+    EffectDecl {
+        is_pub,
+        name,
+        ops,
+        span: Span.merge(start_sp, end_sp),
+    }
+}
+
+priv fn Parser.parse_fn_decl(mut p: Parser, is_pub: bool, pub_sp: Option<Span>) -> FnDecl {
+    let kw_sp = p.advance() // 'fn'
+    let start_sp = pub_sp ?? kw_sp
+    let (name, _) = p.expect_ident("function declaration")
+    let type_params = if p.has_explicit_fn_type_params() {
+        p.parse_type_params()
+    } else {
+        []
+    }
+    let params = p.parse_param_list(true)
+    let ret = if p.cur().kind is .Arrow {
+        p.advance()
+        p.parse_type_expr()
+    } else {
+        let cur_sp = p.cur_span()
+        p.err(
+            "E0102",
+            cur_sp,
+            "Function '${name}' requires an explicit '-> ReturnType' signature",
+            "Add '-> Nil' (or the appropriate return type) after the parameter list",
+        )
+        TypeExpr {
+            kind: .Named { module: .None, name: "Nil", args: [] },
+            span: cur_sp,
+        }
+    }
+    let effects = p.parse_effect_clause()
+    let body = p.parse_block()
+    let end_sp = body.span
+    FnDecl {
+        is_pub,
+        name,
+        type_params,
+        params,
+        ret,
+        effects,
+        body,
+        span: Span.merge(start_sp, end_sp),
+    }
+}
+
+priv fn Parser.parse_test_decl(mut p: Parser) -> TestDecl {
+    let start_sp = p.advance() // 'test'
+    let name_sp = p.cur().span
+    let name = if p.cur().kind is .StringLit { segments, .. } {
+        let extracted = if segments.len() == 1 {
+            match segments[0] {
+                .Text(t) => t.clone(),
+                .ExprSrc { .. } => {
+                    p.err("E0102", name_sp, "Test name cannot contain string interpolation", "Use a plain string literal like 'test \"my behavior\" { ... }'")
+                    "interpolated_test"
+                },
+            }
+        } else if segments.len() == 0 {
+            ""
+        } else {
+            p.err("E0102", name_sp, "Test name cannot contain string interpolation", "Use a plain string literal like 'test \"my behavior\" { ... }'")
+            "interpolated_test"
+        }
+        p.advance()
+        extracted
+    } else {
+        let got = token_desc(p.cur().kind)
+        p.err("E0102", name_sp, "Expected string literal for test name, found ${got}", "Write 'test \"description\" { ... }'")
+        "unnamed_test"
+    }
+    let body = p.parse_block()
+    let end_sp = body.span
+    TestDecl {
+        name,
+        body,
+        span: Span.merge(start_sp, end_sp),
+    }
+}
+
+priv fn Parser.parse_pattern(mut p: Parser) -> Pattern {
+    let sp = p.cur().span
+    if p.cur().kind is .Underscore {
+        p.advance()
+        return Pattern { kind: .Wildcard, span: sp }
+    }
+    if p.cur().kind is .True {
+        p.advance()
+        return Pattern { kind: .Bool(true), span: sp }
+    }
+    if p.cur().kind is .False {
+        p.advance()
+        return Pattern { kind: .Bool(false), span: sp }
+    }
+    if p.cur().kind is .Nil {
+        p.advance()
+        return Pattern { kind: .Nil, span: sp }
+    }
+    if p.cur().kind is .IntLit { raw, uval } {
+        let r = raw.clone()
+        let v = if uval > 9223372036854775807u64 {
+            p.err("E0100", sp, "Integer pattern '${r}' overflows Int", "Use a 64-bit signed integer")
+            0i64
+        } else {
+            uval.to_i64()
+        }
+        p.advance()
+        return Pattern { kind: .Int { raw: r, value: v }, span: sp }
+    }
+    if (p.cur().kind is .Minus) && (p.peek_at(1).kind is .IntLit { .. }) {
+        p.advance() // '-'
+        let num_sp = p.cur().span
+        if p.cur().kind is .IntLit { raw, uval } {
+            let r = "-${raw}"
+            let v = if uval == 9223372036854775808u64 {
+                -9223372036854775807i64 - 1i64
+            } else if uval > 9223372036854775808u64 {
+                p.err("E0100", Span.merge(sp, num_sp), "Integer pattern '${r}' overflows Int", "Use a 64-bit signed integer")
+                0i64
+            } else {
+                -(uval.to_i64())
+            }
+            p.advance()
+            return Pattern { kind: .Int { raw: r, value: v }, span: Span.merge(sp, num_sp) }
+        }
+    }
+    if p.cur().kind is .StringLit { segments, .. } {
+        let txt = if segments.len() == 1 {
+            match segments[0] {
+                .Text(t) => t.clone(),
+                .ExprSrc { .. } => {
+                    p.err("E0102", sp, "String pattern cannot contain interpolation", "Match against a constant string literal or use an 'if' guard")
+                    ""
+                },
+            }
+        } else if segments.len() == 0 {
+            ""
+        } else {
+            p.err("E0102", sp, "String pattern cannot contain interpolation", "Match against a constant string literal or use an 'if' guard")
+            ""
+        }
+        p.advance()
+        return Pattern { kind: .Str(txt), span: sp }
+    }
+    if p.cur().kind is .Ident(name) {
+        let n = name.clone()
+        p.advance()
+        return Pattern { kind: .Var(n), span: sp }
+    }
+    if p.cur().kind is .TypeIdent(tname) {
+        let n = tname.clone()
+        p.err(
+            "E0102",
+            sp,
+            "Variant pattern '${n}' requires a leading '.'",
+            "Write '.${n}' instead of '${n}'",
+        )
+        p.advance()
+        let args = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+            p.parse_pattern_args()
+        } else {
+            []
+        }
+        let end_sp = p.prev_span()
+        return Pattern {
+            kind: .Variant { name: n, args },
+            span: Span.merge(sp, end_sp),
+        }
+    }
+    if p.cur().kind is .Dot {
+        p.advance()
+        let (vname, _) = p.expect_type_ident("variant pattern")
+        let args = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+            p.parse_pattern_args()
+        } else {
+            []
+        }
+        let end_sp = p.prev_span()
+        return Pattern {
+            kind: .Variant { name: vname, args },
+            span: Span.merge(sp, end_sp),
+        }
+    }
+    if p.cur().kind is .LBracket {
+        p.advance()
+        let elems: Vec<Pattern> = []
+        let rest: Option<str> = .None
+        let rest_span: Option<Span> = .None
+        while !(p.cur().kind is .RBracket) && !p.at_eof() {
+            if p.cur().kind is .DotDot {
+                let dd_sp = p.advance()
+                if p.cur().kind is .Underscore {
+                    let u_sp = p.advance()
+                    rest = .Some("_")
+                    rest_span = .Some(Span.merge(dd_sp, u_sp))
+                } else {
+                    let (rname, rsp) = p.expect_ident("list rest pattern")
+                    rest = .Some(rname)
+                    rest_span = .Some(Span.merge(dd_sp, rsp))
+                }
+                if p.cur().kind is .Comma {
+                    p.advance()
+                }
+                break
+            }
+            elems.push(p.parse_pattern())
+            if p.cur().kind is .Comma {
+                p.advance()
+            } else {
+                break
+            }
+        }
+        let end_sp = if p.cur().kind is .RBracket {
+            p.advance()
+        } else {
+            let cur_sp = p.cur_span()
+            let got = token_desc(p.cur().kind)
+            p.err("E0102", cur_sp, "Expected ']' to close list pattern, found ${got}", "Add ']' here")
+            p.prev_span()
+        }
+        return Pattern {
+            kind: .List { elems, rest, rest_span },
+            span: Span.merge(sp, end_sp),
+        }
+    }
+
+    let got = token_desc(p.cur().kind)
+    p.err("E0102", sp, "Expected pattern, found ${got}", "Use '_', a variable name, literal, '.Variant(...)', or '[first, ..rest]'")
+    p.advance()
+    Pattern { kind: .Wildcard, span: sp }
+}
+
+priv fn Parser.parse_pattern_args(mut p: Parser) -> Vec<Pattern> {
+    let args: Vec<Pattern> = []
+    p.expect_lparen("in variant pattern")
+    while !(p.cur().kind is .RParen) && !p.at_eof() {
+        args.push(p.parse_pattern())
+        if p.cur().kind is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    p.expect_rparen("variant pattern")
+    args
+}
+
+priv fn Parser.parse_block(mut p: Parser) -> Block {
+    let saved_parens = p.paren_depth
+    p.paren_depth = 0
+    let start_sp = p.expect_lbrace("block")
+    let stmts: Vec<Stmt> = []
+
+    while !(p.cur().kind is .RBrace) && !p.at_eof() {
+        if p.cur().kind is .Let {
+            let let_sp = p.advance()
+            let is_assert = if p.cur().kind is .Assert {
+                p.advance()
+                true
+            } else {
+                false
+            }
+            if (p.cur().kind is .Ident(w)) && (w == "mut") {
+                let mut_sp = p.cur().span
+                p.err(
+                    "E0103",
+                    mut_sp,
+                    "Oxide bindings are always immutable; 'mut' is not part of the language",
+                    "Remove 'mut' and write 'let x = ...'",
+                )
+                p.advance()
+            }
+            let pat = p.parse_pattern()
+            p.expect_eq("in 'let' binding")
+            let val = p.parse_expr(0)
+            let end_sp = val.span
+            stmts.push(.Let {
+                is_assert,
+                pat,
+                value: move val,
+                span: Span.merge(let_sp, end_sp),
+            })
+            continue
+        }
+
+        if p.cur().kind is .Assert {
+            let a_sp = p.advance()
+            let cond = p.parse_expr(0)
+            let end_sp = cond.span
+            stmts.push(.Assert {
+                cond: move cond,
+                span: Span.merge(a_sp, end_sp),
+            })
+            continue
+        }
+
+        if p.cur().kind is .If {
+            let if_sp = p.advance()
+            p.err(
+                "E0103",
+                if_sp,
+                "'if' statements do not exist in Oxide ('if' is only a guard delimiter inside 'case' arms)",
+                "Rewrite branching as an exhaustive 'case cond { True -> ... False -> ... }' expression",
+            )
+            // Recover past condition and block if present
+            if !(p.cur().kind is .RBrace) && !p.at_eof() {
+                let _ = p.parse_expr(0)
+            }
+            if p.cur().kind is .LBrace {
+                let _ = p.parse_block()
+            }
+            if (p.cur().kind is .Ident(el)) && (el == "else") {
+                p.advance()
+                if p.cur().kind is .LBrace {
+                    let _ = p.parse_block()
+                }
+            }
+            continue
+        }
+
+        if p.cur().kind is .Ident(kw) {
+            if kw == "return" && !p.peek_at(1).newline_before && !(p.peek_at(1).kind is .LParen) && !(p.peek_at(1).kind is .RBrace) {
+                let r_sp = p.advance()
+                p.err(
+                    "E0103",
+                    r_sp,
+                    "'return' is not part of Oxide",
+                    "Remove 'return' — the final expression of a block or 'case' arm is its value",
+                )
+                let val = p.parse_expr(0)
+                stmts.push(.Expr(move val))
+                continue
+            }
+            if (kw == "while" || kw == "for") && !p.peek_at(1).newline_before && !(p.peek_at(1).kind is .LParen) {
+                let kw_owned = kw.clone()
+                let l_sp = p.advance()
+                p.err(
+                    "E0103",
+                    l_sp,
+                    "'${kw_owned}' loops do not exist in Oxide",
+                    "Use tail-recursive functions or '|>' pipelines with list combinators instead",
+                )
+                while !(p.cur().kind is .LBrace) && !(p.cur().kind is .RBrace) && !p.at_eof() {
+                    p.advance()
+                }
+                if p.cur().kind is .LBrace {
+                    let _ = p.parse_block()
+                }
+                continue
+            }
+        }
+
+        let expr = p.parse_expr(0)
+        stmts.push(.Expr(move expr))
+    }
+
+    let end_sp = p.expect_rbrace("block")
+    p.paren_depth = saved_parens
+
+    let tail: Option<Box<Expr>> = if stmts.len() > 0 {
+        let last_idx = stmts.len() - 1
+        let is_tail_expr = match stmts[last_idx] {
+            .Expr(_) => true,
+            _ => false,
+        }
+        if is_tail_expr {
+            let popped = try { stmts.pop()? } catch { _ => .Assert { cond: p.alloc_expr(.Nil, end_sp), span: end_sp } }
+            match move popped {
+                .Expr(e) => .Some(Box.new(move e)),
+                _ => .None,
+            }
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    Block {
+        stmts,
+        tail: move tail,
+        span: Span.merge(start_sp, end_sp),
+    }
+}
+
+priv fn infix_prec(k: TokenKind) -> Option<(BinOp, u8)> {
+    match k {
+        .Pipe => .Some((.Pipe, 1)),
+        .OrOr => .Some((.Or, 2)),
+        .AndAnd => .Some((.And, 3)),
+        .EqEq => .Some((.Eq, 4)),
+        .BangEq => .Some((.Neq, 4)),
+        .Lt => .Some((.Lt, 4)),
+        .LtEq => .Some((.Lte, 4)),
+        .Gt => .Some((.Gt, 4)),
+        .GtEq => .Some((.Gte, 4)),
+        .Plus => .Some((.Add, 5)),
+        .Minus => .Some((.Sub, 5)),
+        .Star => .Some((.Mul, 6)),
+        .Slash => .Some((.Div, 6)),
+        .Percent => .Some((.Mod, 6)),
+        _ => .None,
+    }
+}
+
+priv fn Parser.parse_expr(mut p: Parser, min_prec: u8) -> Expr {
+    let lhs = p.parse_unary()
+
+    loop {
+        let cur_nl = p.cur().newline_before
+        let cur_sp = p.cur().span
+        let next_sp = p.peek_at(1).span
+        let maybe_op = infix_prec(p.cur().kind)
+        let .Some((op, prec)) = maybe_op else { break }
+
+        if prec < min_prec {
+            break
+        }
+
+        // Prevent `-7` on a new unparenthesized line from attaching as binary subtraction `prev - 7`.
+        if (op == .Sub) && cur_nl && (p.paren_depth == 0) && (next_sp.start == cur_sp.end) {
+            break
+        }
+
+        // Prevent `<tag ...>` or `<>` on a new unparenthesized line from attaching as `prev < tag`.
+        if (op == .Lt) && cur_nl && (p.paren_depth == 0) && (next_sp.start == cur_sp.end) {
+            break
+        }
+
+        p.advance() // consume operator
+        let rhs = p.parse_expr(prec + 1)
+        let merged = Span.merge(lhs.span, rhs.span)
+        lhs = p.alloc_expr(
+            .Binary {
+                op,
+                left: Box.new(move lhs),
+                right: Box.new(move rhs),
+            },
+            merged,
+        )
+    }
+
+    lhs
+}
+
+priv fn Parser.parse_unary(mut p: Parser) -> Expr {
+    let sp = p.cur().span
+    if p.cur().kind is .Bang {
+        p.advance()
+        let operand = p.parse_unary()
+        let merged = Span.merge(sp, operand.span)
+        return p.alloc_expr(.Unary { op: .Not, expr: Box.new(move operand) }, merged)
+    }
+    if p.cur().kind is .Minus {
+        p.advance()
+        if p.cur().kind is .IntLit { raw, uval } {
+            let num_sp = p.cur().span
+            let r = "-${raw}"
+            let val = if uval == 9223372036854775808u64 {
+                -9223372036854775807i64 - 1i64
+            } else if uval > 9223372036854775808u64 {
+                p.err("E0100", Span.merge(sp, num_sp), "Integer literal '${r}' overflows 64-bit signed Int", "Use an integer within [-9223372036854775808, 9223372036854775807]")
+                0i64
+            } else {
+                -(uval.to_i64())
+            }
+            p.advance()
+            return p.alloc_expr(.Int { raw: r, value: val }, Span.merge(sp, num_sp))
+        }
+        if p.cur().kind is .FloatLit { raw, value } {
+            let num_sp = p.cur().span
+            let r = "-${raw}"
+            let v = -value
+            p.advance()
+            return p.alloc_expr(.Float { raw: r, value: v }, Span.merge(sp, num_sp))
+        }
+        let operand = p.parse_unary()
+        let merged = Span.merge(sp, operand.span)
+        return p.alloc_expr(.Unary { op: .Neg, expr: Box.new(move operand) }, merged)
+    }
+    if p.cur().kind is .Try {
+        p.advance()
+        let operand = p.parse_unary()
+        let merged = Span.merge(sp, operand.span)
+        return p.alloc_expr(.Unary { op: .Try, expr: Box.new(move operand) }, merged)
+    }
+    if p.cur().kind is .Fail {
+        p.advance()
+        let operand = p.parse_unary()
+        let merged = Span.merge(sp, operand.span)
+        return p.alloc_expr(.Unary { op: .Fail, expr: Box.new(move operand) }, merged)
+    }
+    p.parse_postfix()
+}
+
+priv fn Parser.parse_call_args(mut p: Parser) -> (Vec<Expr>, Span) {
+    let open_sp = p.expect_lparen("for call arguments")
+    let args: Vec<Expr> = []
+    while !(p.cur().kind is .RParen) && !p.at_eof() {
+        args.push(p.parse_expr(0))
+        if p.cur().kind is .Comma {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    let close_sp = p.expect_rparen("call arguments")
+    (args, Span.merge(open_sp, close_sp))
+}
+
+priv fn Parser.parse_postfix(mut p: Parser) -> Expr {
+    let expr = p.parse_primary()
+
+    loop {
+        if (p.cur().kind is .LParen) && !p.cur().newline_before {
+            let (args, args_sp) = p.parse_call_args()
+            let merged = Span.merge(expr.span, args_sp)
+            expr = p.alloc_expr(
+                .Call {
+                    callee: Box.new(move expr),
+                    args,
+                },
+                merged,
+            )
+            continue
+        }
+
+        // Check for `.ident` field/method access, or attached `.TypeIdent` for `pkg.ClassName.new(...)`
+        if (p.cur().kind is .Dot)
+            && ((p.peek_at(1).kind is .Ident(_))
+                || (!p.cur().newline_before && (p.cur().span.start == expr.span.end) && (p.peek_at(1).kind is .TypeIdent(_))))
+        {
+            p.advance() // '.'
+            let (fname, fsp) = if p.cur().kind is .TypeIdent(tn) {
+                let n = tn.clone()
+                let sp = p.advance()
+                (n, sp)
+            } else {
+                p.expect_ident("field or operation name")
+            }
+            let merged = Span.merge(expr.span, fsp)
+            expr = p.alloc_expr(
+                .Field {
+                    target: Box.new(move expr),
+                    name: fname,
+                    field_span: fsp,
+                },
+                merged,
+            )
+            continue
+        }
+
+        if (p.cur().kind is .Question) && !p.cur().newline_before {
+            let q_sp = p.advance()
+            let merged = Span.merge(expr.span, q_sp)
+            expr = p.alloc_expr(.Propagate(Box.new(move expr)), merged)
+            continue
+        }
+
+        // Forbidden raw indexing `s[i]` on the same line attached directly to primary
+        if (p.cur().kind is .LBracket) && !p.cur().newline_before && (p.cur().span.start == expr.span.end) {
+            let idx_open = p.advance()
+            if !(p.cur().kind is .RBracket) && !p.at_eof() {
+                let _ = p.parse_expr(0)
+            }
+            let idx_close = if p.cur().kind is .RBracket { p.advance() } else { idx_open }
+            let idx_sp = Span.merge(expr.span, idx_close)
+            p.err(
+                "E0103",
+                idx_sp,
+                "Raw indexing 'x[i]' is forbidden in Oxide",
+                "Use 'string.slice(s, start, len)', 'string.to_graphemes(s)', 'string.bytes(s)', or 'list.get(xs, i)'",
+            )
+            continue
+        }
+
+        break
+    }
+
+    expr
+}
+
+priv fn Parser.parse_string_expr(mut p: Parser, sp: Span, raw: str, multiline: bool, segments: [LexStrSeg]) -> Expr {
+    let parts: Vec<StrPart> = []
+    for i in 0..segments.len() {
+        match segments[i] {
+            .Text(t) => {
+                if !t.is_empty() || segments.len() == 1 {
+                    parts.push(.Lit(t.clone()))
+                }
+            },
+            .ExprSrc { src, base_offset, base_line, base_col } => {
+                let sub_lex = lex_with_offset(p.sm, p.file_id, src, base_offset, base_line, base_col)
+                for d in move sub_lex.diagnostics {
+                    p.diags.push(move d)
+                }
+                if sub_lex.tokens.len() <= 1 {
+                    let empty_sp = Span {
+                        file_id: p.file_id,
+                        line: base_line,
+                        col: base_col,
+                        start: base_offset,
+                        end: base_offset,
+                    }
+                    p.err("E0102", empty_sp, "Empty string interpolation '$${}'", "Provide an expression inside '$${expr}'")
+                    let fallback = p.alloc_expr(.Str { parts: [.Lit("")], multiline: false, raw: "\"\"" }, empty_sp)
+                    parts.push(.Interp(move fallback))
+                } else {
+                    let sub_p = Parser {
+                        sm: SourceMap { files: p.sm.files.clone(), contents: p.sm.contents.clone() },
+                        file_id: p.file_id,
+                        tokens: move sub_lex.tokens,
+                        pos: 0,
+                        paren_depth: 0,
+                        next_expr_id: p.next_expr_id,
+                        diags: [],
+                    }
+                    let sub_expr = sub_p.parse_expr(0)
+                    if !sub_p.at_eof() {
+                        let extra_sp = sub_p.cur().span
+                        let got = token_desc(sub_p.cur().kind)
+                        sub_p.err("E0102", extra_sp, "Unexpected ${got} inside string interpolation", "Write a single valid expression inside '$${...}'")
+                    }
+                    p.next_expr_id = sub_p.next_expr_id
+                    for d in move sub_p.diags {
+                        p.diags.push(move d)
+                    }
+                    parts.push(.Interp(move sub_expr))
+                }
+            },
+        }
+    }
+    p.alloc_expr(.Str { parts, multiline, raw: raw.clone() }, sp)
+}
+
+priv fn Parser.parse_primary(mut p: Parser) -> Expr {
+    let sp = p.cur().span
+
+    if p.cur().kind is .IntLit { raw, uval } {
+        let r = raw.clone()
+        let v = if uval > 9223372036854775807u64 {
+            p.err("E0100", sp, "Integer literal '${r}' overflows 64-bit signed Int", "Use an integer within [-9223372036854775808, 9223372036854775807]")
+            0i64
+        } else {
+            uval.to_i64()
+        }
+        p.advance()
+        return p.alloc_expr(.Int { raw: r, value: v }, sp)
+    }
+
+    if p.cur().kind is .FloatLit { raw, value } {
+        let r = raw.clone()
+        let v = value
+        p.advance()
+        return p.alloc_expr(.Float { raw: r, value: v }, sp)
+    }
+
+    if p.cur().kind is .True {
+        p.advance()
+        return p.alloc_expr(.Bool(true), sp)
+    }
+
+    if p.cur().kind is .False {
+        p.advance()
+        return p.alloc_expr(.Bool(false), sp)
+    }
+
+    if p.cur().kind is .Nil {
+        p.advance()
+        return p.alloc_expr(.Nil, sp)
+    }
+
+    if p.cur().kind is .StringLit { .. } {
+        let raw_copy: str = match p.cur().kind {
+            .StringLit { raw, .. } => raw.clone(),
+            _ => "\"\"",
+        }
+        let multi: bool = match p.cur().kind {
+            .StringLit { multiline, .. } => multiline,
+            _ => false,
+        }
+        let segs_copy: Vec<LexStrSeg> = match p.cur().kind {
+            .StringLit { segments, .. } => {
+                let c: Vec<LexStrSeg> = []
+                for s in segments {
+                    match s {
+                        .Text(t) => c.push(.Text(t.clone())),
+                        .ExprSrc { src, base_offset, base_line, base_col } => c.push(.ExprSrc {
+                            src: src.clone(),
+                            base_offset,
+                            base_line,
+                            base_col,
+                        }),
+                    }
+                }
+                c
+            },
+            _ => [],
+        }
+        p.advance()
+        return p.parse_string_expr(sp, raw_copy, multi, segs_copy)
+    }
+
+    if p.cur().kind is .Ident(name) {
+        let n = name.clone()
+        p.advance()
+        return p.alloc_expr(.Ident(n), sp)
+    }
+
+    if p.cur().kind is .TypeIdent(tname) {
+        let n = tname.clone()
+        p.advance()
+        return p.alloc_expr(.TypeIdent(n), sp)
+    }
+
+    if p.cur().kind is .Dot {
+        p.advance()
+        let (vname, vsp) = p.expect_type_ident("variant literal")
+        let (args, end_sp) = if (p.cur().kind is .LParen) && !p.cur().newline_before {
+            p.parse_call_args()
+        } else {
+            let empty_args: Vec<Expr> = []
+            (empty_args, vsp)
+        }
+        return p.alloc_expr(.Variant { name: vname, args }, Span.merge(sp, end_sp))
+    }
+
+    if p.cur().kind is .LBracket {
+        p.advance()
+        let elems: Vec<Expr> = []
+        let spread: Option<Box<Expr>> = .None
+        let saved_parens = p.paren_depth
+        p.paren_depth = p.paren_depth + 1
+        while !(p.cur().kind is .RBracket) && !p.at_eof() {
+            if p.cur().kind is .DotDot {
+                p.advance()
+                let tail_expr = p.parse_expr(0)
+                spread = .Some(Box.new(move tail_expr))
+                if p.cur().kind is .Comma {
+                    p.advance()
+                }
+                break
+            }
+            elems.push(p.parse_expr(0))
+            if p.cur().kind is .Comma {
+                p.advance()
+            } else if p.cur().kind is .DotDot {
+                // Allow `[a ..rest]` without comma as well as `[a, ..rest]`
+                continue
+            } else {
+                break
+            }
+        }
+        p.paren_depth = saved_parens
+        let end_sp = if p.cur().kind is .RBracket {
+            p.advance()
+        } else {
+            let cur_sp = p.cur_span()
+            let got = token_desc(p.cur().kind)
+            p.err("E0102", cur_sp, "Expected ']' to close list literal, found ${got}", "Add ']' here")
+            p.prev_span()
+        }
+        return p.alloc_expr(.List { elems, spread: move spread }, Span.merge(sp, end_sp))
+    }
+
+    if p.cur().kind is .Fn {
+        p.advance()
+        let params = p.parse_param_list(false)
+        let ret: Option<TypeExpr> = if p.cur().kind is .Arrow {
+            p.advance()
+            .Some(p.parse_type_expr())
+        } else {
+            .None
+        }
+        let effects = p.parse_effect_clause()
+        let body = p.parse_block()
+        let end_sp = body.span
+        return p.alloc_expr(
+            .FnLit { params, ret: move ret, effects, body },
+            Span.merge(sp, end_sp),
+        )
+    }
+
+    if p.cur().kind is .Case {
+        p.advance()
+        let scrutinee = p.parse_expr(0)
+        p.expect_lbrace("for 'case' arms")
+        let arms: Vec<CaseArm> = []
+        while !(p.cur().kind is .RBrace) && !p.at_eof() {
+            let arm_start = p.cur().span
+            let pat = p.parse_pattern()
+            let guard: Option<Expr> = if p.cur().kind is .If {
+                p.advance()
+                .Some(p.parse_expr(0))
+            } else {
+                .None
+            }
+            p.expect_arrow("in 'case' arm")
+            let body = p.parse_expr(0)
+            if p.cur().kind is .Comma {
+                p.advance()
+            }
+            let arm_end = body.span
+            arms.push(CaseArm {
+                pat,
+                guard: move guard,
+                body: move body,
+                span: Span.merge(arm_start, arm_end),
+            })
+        }
+        let end_sp = p.expect_rbrace("'case' expression")
+        return p.alloc_expr(
+            .Case { scrutinee: Box.new(move scrutinee), arms },
+            Span.merge(sp, end_sp),
+        )
+    }
+
+    if p.cur().kind is .Provide {
+        p.advance()
+        p.expect_lbrace("for 'provide' bindings")
+        let providers: Vec<ProviderBind> = []
+        while !(p.cur().kind is .RBrace) && !p.at_eof() {
+            let (eff_name, eff_sp) = p.expect_type_ident("effect name in 'provide'")
+            if p.cur().kind is .Colon {
+                p.advance()
+            } else {
+                let cur_sp = p.cur_span()
+                let got = token_desc(p.cur().kind)
+                p.err("E0102", cur_sp, "Expected ':' after effect '${eff_name}' in 'provide', found ${got}", "Write 'provide { ${eff_name}: Handler } { ... }'")
+            }
+            let val = p.parse_expr(0)
+            let p_end = val.span
+            providers.push(ProviderBind {
+                effect_name: eff_name,
+                value: move val,
+                span: Span.merge(eff_sp, p_end),
+            })
+            if p.cur().kind is .Comma {
+                p.advance()
+            } else {
+                break
+            }
+        }
+        p.expect_rbrace("'provide' bindings")
+        let body = p.parse_block()
+        let end_sp = body.span
+        return p.alloc_expr(
+            .Provide { providers, body },
+            Span.merge(sp, end_sp),
+        )
+    }
+
+    if p.cur().kind is .LBrace {
+        // Distinguish handler record `{ op: fn(...) { ... }, ... }` from block `{ stmt... }`
+        if (p.peek_at(1).kind is .Ident(_)) && (p.peek_at(2).kind is .Colon) {
+            let open_sp = p.advance()
+            let ops: Vec<HandlerOp> = []
+            while !(p.cur().kind is .RBrace) && !p.at_eof() {
+                let (op_name, op_sp) = p.expect_ident("effect handler operation")
+                if p.cur().kind is .Colon {
+                    p.advance()
+                } else {
+                    let cur_sp = p.cur_span()
+                    p.err("E0102", cur_sp, "Expected ':' after handler operation '${op_name}'", "Write '${op_name}: fn(...) { ... }'")
+                }
+                let val = p.parse_expr(0)
+                let end_op = val.span
+                ops.push(HandlerOp {
+                    name: op_name,
+                    value: move val,
+                    span: Span.merge(op_sp, end_op),
+                })
+                if p.cur().kind is .Comma {
+                    p.advance()
+                } else {
+                    break
+                }
+            }
+            let end_sp = p.expect_rbrace("effect handler")
+            return p.alloc_expr(.HandlerLit { ops }, Span.merge(open_sp, end_sp))
+        }
+
+        let blk = p.parse_block()
+        let blk_sp = blk.span
+        return p.alloc_expr(.Block(move blk), blk_sp)
+    }
+
+    if p.cur().kind is .LParen {
+        let open_sp = p.expect_lparen("grouped expression")
+        let inner = p.parse_expr(0)
+        let close_sp = p.expect_rparen("grouped expression")
+        return p.alloc_expr(.Paren(Box.new(move inner)), Span.merge(open_sp, close_sp))
+    }
+
+    if p.cur().kind is .Lt {
+        return p.parse_jsx_primary()
+    }
+
+    if p.cur().kind is .If {
+        p.advance()
+        p.err(
+            "E0103",
+            sp,
+            "'if' expressions do not exist in Oxide ('if' is only valid as a guard in 'case' arms)",
+            "Use 'case cond { True -> ... False -> ... }' for conditional branching",
+        )
+        return p.alloc_expr(.Nil, sp)
+    }
+
+    let got = token_desc(p.cur().kind)
+    p.err(
+        "E0102",
+        sp,
+        "Expected expression, found ${got}",
+        "Write a literal, variable, function call, 'case', 'provide', or block",
+    )
+    p.advance()
+    p.alloc_expr(.Nil, sp)
+}
+
+priv fn jsx_word_token(k: TokenKind) -> Option<(str, bool)> {
+    match k {
+        .Ident(s) => .Some((s.clone(), false)),
+        .TypeIdent(s) => .Some((s.clone(), true)),
+        .Type => .Some(("type", false)),
+        .As => .Some(("as", false)),
+        .If => .Some(("if", false)),
+        .Where => .Some(("where", false)),
+        .Try => .Some(("try", false)),
+        .Fail => .Some(("fail", false)),
+        .Test => .Some(("test", false)),
+        .Fn => .Some(("fn", false)),
+        .Let => .Some(("let", false)),
+        .Case => .Some(("case", false)),
+        _ => .None,
+    }
+}
+
+priv fn Parser.parse_jsx_tag_name(mut p: Parser) -> (Option<str>, str, bool, Span) {
+    let start_sp = p.cur_span()
+    let Some_first = jsx_word_token(p.cur().kind)
+    let .Some((first_name, first_upper)) = Some_first else {
+        let got = token_desc(p.cur().kind)
+        p.err("E0102", start_sp, "Expected JSX tag name after '<', found ${got}", "Write a tag name such as '<div>' or '<my_card />'")
+        return (.None, "div", false, start_sp)
+    }
+    let first_end = p.advance()
+
+    // Check for `<mod.component ...>` or `<svg-custom ...>`
+    if !first_upper && (p.cur().kind is .Dot) && (p.cur_span().start == first_end.end) {
+        if jsx_word_token(p.peek_at(1).kind) is .Some((sec_name, sec_upper)) {
+            p.advance() // '.'
+            let sec_sp = p.advance()
+            return (.Some(first_name), sec_name, sec_upper, Span.merge(start_sp, sec_sp))
+        }
+    }
+
+    let full_name = first_name
+    let last_end = first_end
+    while (p.cur().kind is .Minus) && (p.cur_span().start == last_end.end) {
+        let minus_sp = p.cur_span()
+        if (jsx_word_token(p.peek_at(1).kind) is .Some((seg, _))) && (p.peek_at(1).span.start == minus_sp.end) {
+            p.advance() // '-'
+            last_end = p.advance()
+            full_name.push("-")
+            full_name.push(seg)
+        } else {
+            break
+        }
+    }
+
+    (.None, full_name, first_upper, Span.merge(start_sp, last_end))
+}
+
+priv fn Parser.parse_jsx_attr_name(mut p: Parser) -> Option<(str, Span)> {
+    let start_sp = p.cur_span()
+    let .Some((first, _)) = jsx_word_token(p.cur().kind) else {
+        return .None
+    }
+    let name = first
+    let last_end = p.advance()
+    while (p.cur().kind is .Minus) && (p.cur_span().start == last_end.end) {
+        let minus_sp = p.cur_span()
+        if (jsx_word_token(p.peek_at(1).kind) is .Some((seg, _))) && (p.peek_at(1).span.start == minus_sp.end) {
+            p.advance()
+            last_end = p.advance()
+            name.push("-")
+            name.push(seg)
+        } else {
+            break
+        }
+    }
+    .Some((name, Span.merge(start_sp, last_end)))
+}
+
+priv fn Parser.parse_jsx_children(mut p: Parser) -> Vec<JsxChild> {
+    let children: Vec<JsxChild> = []
+    while !p.at_eof() {
+        if (p.cur().kind is .Lt) && (p.peek_at(1).kind is .Slash) {
+            break
+        }
+        if p.cur().kind is .Lt {
+            let child_el = p.parse_jsx_primary()
+            children.push(.Element(move child_el))
+            continue
+        }
+        if p.cur().kind is .LBrace {
+            let open_sp = p.advance()
+            let saved_parens = p.paren_depth
+            p.paren_depth = p.paren_depth + 1
+            if p.cur().kind is .DotDot {
+                p.advance()
+                let spread_e = p.parse_expr(0)
+                p.paren_depth = saved_parens
+                let close_sp = p.expect_rbrace("JSX spread child")
+                children.push(.Spread { expr: move spread_e, span: Span.merge(open_sp, close_sp) })
+            } else {
+                let inner_e = p.parse_expr(0)
+                p.paren_depth = saved_parens
+                let close_sp = p.expect_rbrace("JSX expression child")
+                children.push(.Expr { expr: move inner_e, span: Span.merge(open_sp, close_sp) })
+            }
+            continue
+        }
+        if p.cur().kind is .StringLit { .. } {
+            let str_sp = p.cur_span()
+            let str_e = p.parse_primary()
+            let plain_txt: Option<str> = match str_e.kind {
+                .Str { parts, .. } => {
+                    if parts.len() == 0 {
+                        .Some("")
+                    } else if parts.len() == 1 {
+                        match parts[0] {
+                            .Lit(s) => .Some(s.clone()),
+                            .Interp(_) => .None,
+                        }
+                    } else {
+                        .None
+                    }
+                },
+                _ => .None,
+            }
+            if plain_txt is .Some(txt) {
+                children.push(.Text { value: txt, span: str_sp })
+            } else {
+                children.push(.Expr { expr: move str_e, span: str_sp })
+            }
+            continue
+        }
+
+        // Bare unquoted JSX text run up to next `<` or `{`
+        let first_sp = p.cur_span()
+        let last_sp = first_sp
+        while !p.at_eof() && !(p.cur().kind is .Lt) && !(p.cur().kind is .LBrace) {
+            last_sp = p.advance()
+        }
+        let full_src = p.sm.file_content(p.file_id)
+        let s_idx = first_sp.start.to_u64()
+        let e_idx = last_sp.end.to_u64()
+        if e_idx <= full_src.len() && s_idx <= e_idx {
+            let raw_slice: view str = full_src[s_idx..e_idx]
+            let trimmed = raw_slice.to_owned().trim()
+            if !trimmed.is_empty() {
+                children.push(.Text { value: trimmed, span: Span.merge(first_sp, last_sp) })
+            }
+        }
+    }
+    children
+}
+
+priv fn format_jsx_full_tag(module: Option<str>, tag: str) -> str {
+    match module {
+        .Some(m) => "${m}.${tag}",
+        .None => tag.clone(),
+    }
+}
+
+priv fn Parser.parse_jsx_primary(mut p: Parser) -> Expr {
+    let open_lt = p.advance() // '<'
+
+    // Check for fragment `<> ... </>`
+    if p.cur().kind is .Gt {
+        p.advance() // '>'
+        let children = p.parse_jsx_children()
+        let end_sp = if (p.cur().kind is .Lt) && (p.peek_at(1).kind is .Slash) {
+            p.advance() // '<'
+            p.advance() // '/'
+            if p.cur().kind is .Gt {
+                p.advance()
+            } else {
+                let c_sp = p.cur_span()
+                p.err("E0102", c_sp, "Expected '>' to close JSX fragment '</>'", "Write '</>' to close the fragment")
+                p.prev_span()
+            }
+        } else {
+            let c_sp = p.cur_span()
+            p.err("E0102", c_sp, "Expected closing '</>' for JSX fragment", "Close the JSX fragment with '</>'")
+            p.prev_span()
+        }
+        return p.alloc_expr(.JsxFragment { children }, Span.merge(open_lt, end_sp))
+    }
+
+    let (module, tag, tag_is_upper, tag_span) = p.parse_jsx_tag_name()
+    let attrs: Vec<JsxAttr> = []
+
+    while !p.at_eof() && !(p.cur().kind is .Gt) && !((p.cur().kind is .Slash) && (p.peek_at(1).kind is .Gt)) {
+        if p.parse_jsx_attr_name() is .Some((aname, asp)) {
+            if p.cur().kind is .Eq {
+                p.advance() // '='
+                if p.cur().kind is .LBrace {
+                    let b_open = p.advance()
+                    let saved_parens = p.paren_depth
+                    p.paren_depth = p.paren_depth + 1
+                    let aval = p.parse_expr(0)
+                    p.paren_depth = saved_parens
+                    let b_close = p.expect_rbrace("JSX attribute '${aname}'")
+                    let _ = b_open
+                    attrs.push(JsxAttr {
+                        name: aname,
+                        value: .Some(move aval),
+                        span: Span.merge(asp, b_close),
+                    })
+                } else if p.cur().kind is .StringLit { .. } {
+                    let sval = p.parse_primary()
+                    let send = sval.span
+                    attrs.push(JsxAttr {
+                        name: aname,
+                        value: .Some(move sval),
+                        span: Span.merge(asp, send),
+                    })
+                } else {
+                    let bad_sp = p.cur_span()
+                    let got = token_desc(p.cur().kind)
+                    p.err(
+                        "E0102",
+                        bad_sp,
+                        "JSX attribute '${aname}' value must be a string literal or '{expr}', found ${got}",
+                        "Wrap non-string JSX attribute values in braces: '${aname}={...}'",
+                    )
+                    let aval = p.parse_primary()
+                    let aend = aval.span
+                    attrs.push(JsxAttr {
+                        name: aname,
+                        value: .Some(move aval),
+                        span: Span.merge(asp, aend),
+                    })
+                }
+            } else {
+                // Boolean shorthand `<button disabled />`
+                attrs.push(JsxAttr {
+                    name: aname,
+                    value: .None,
+                    span: asp,
+                })
+            }
+        } else {
+            let bad_sp = p.cur_span()
+            let got = token_desc(p.cur().kind)
+            p.err("E0102", bad_sp, "Unexpected ${got} in JSX opening tag", "Close the opening tag with '>' or '/>'")
+            p.advance()
+            break
+        }
+    }
+
+    if (p.cur().kind is .Slash) && (p.peek_at(1).kind is .Gt) {
+        p.advance() // '/'
+        let close_gt = p.advance() // '>'
+        return p.alloc_expr(
+            .JsxElement {
+                module,
+                tag,
+                tag_is_upper,
+                attrs,
+                children: [],
+                self_closing: true,
+                tag_span,
+            },
+            Span.merge(open_lt, close_gt),
+        )
+    }
+
+    if p.cur().kind is .Gt {
+        p.advance()
+    } else {
+        let c_sp = p.cur_span()
+        let got = token_desc(p.cur().kind)
+        p.err("E0102", c_sp, "Expected '>' or '/>' to close JSX tag, found ${got}", "Add '>' or '/>'")
+    }
+
+    let children = p.parse_jsx_children()
+    let expected_full = format_jsx_full_tag(module.clone(), tag)
+
+    let end_sp = if (p.cur().kind is .Lt) && (p.peek_at(1).kind is .Slash) {
+        p.advance() // '<'
+        p.advance() // '/'
+        let (close_mod, close_tag, _, close_tsp) = p.parse_jsx_tag_name()
+        let got_full = format_jsx_full_tag(close_mod, close_tag)
+        if got_full != expected_full {
+            p.err(
+                "E0102",
+                close_tsp,
+                "Mismatched JSX closing tag: expected '</${expected_full}>', found '</${got_full}>'",
+                "Change '</${got_full}>' to '</${expected_full}>'",
+            )
+        }
+        if p.cur().kind is .Gt {
+            p.advance()
+        } else {
+            let c_sp = p.cur_span()
+            p.err("E0102", c_sp, "Expected '>' after closing tag '</${got_full}'", "Add '>' to finish closing tag")
+            close_tsp
+        }
+    } else {
+        let c_sp = p.cur_span()
+        p.err(
+            "E0102",
+            c_sp,
+            "Unclosed JSX tag '<${expected_full}>'",
+            "Add closing tag '</${expected_full}>' or self-close with '<${expected_full} />'",
+        )
+        p.prev_span()
+    }
+
+    p.alloc_expr(
+        .JsxElement {
+            module,
+            tag,
+            tag_is_upper,
+            attrs,
+            children,
+            self_closing: false,
+            tag_span,
+        },
+        Span.merge(open_lt, end_sp),
+    )
+}
+
+pub fn parse_module(sm: SourceMap, file_id: u32, src: str, start_expr_id: u32) -> ParseOutput {
+    let lex_out = lex(sm, file_id, src)
+    let file_name = sm.file_name(file_id)
+    let p = Parser {
+        sm: SourceMap { files: sm.files.clone(), contents: sm.contents.clone() },
+        file_id,
+        tokens: move lex_out.tokens,
+        pos: 0,
+        paren_depth: 0,
+        next_expr_id: start_expr_id,
+        diags: move lex_out.diagnostics,
+    }
+
+    let items: Vec<Item> = []
+    while !p.at_eof() {
+        if p.cur().kind is .Import {
+            items.push(.Import(p.parse_import_decl()))
+            continue
+        }
+
+        if p.cur().kind is .Test {
+            items.push(.Test(p.parse_test_decl()))
+            continue
+        }
+
+        let is_pub = false
+        let pub_sp: Option<Span> = .None
+        if p.cur().kind is .Pub {
+            pub_sp = .Some(p.advance())
+            is_pub = true
+        }
+
+        if p.cur().kind is .Type {
+            items.push(.Type(p.parse_type_decl(is_pub, pub_sp)))
+            continue
+        }
+        if p.cur().kind is .Effect {
+            items.push(.Effect(p.parse_effect_decl(is_pub, pub_sp)))
+            continue
+        }
+        if p.cur().kind is .Fn {
+            items.push(.Fn(p.parse_fn_decl(is_pub, pub_sp)))
+            continue
+        }
+
+        let bad_sp = p.cur().span
+        let got = token_desc(p.cur().kind)
+        if is_pub {
+            p.err(
+                "E0102",
+                bad_sp,
+                "Expected 'type', 'effect', or 'fn' after 'pub', found ${got}",
+                "Only types, effects, and functions can be marked 'pub'",
+            )
+        } else {
+            p.err(
+                "E0102",
+                bad_sp,
+                "Expected top-level declaration ('import', 'type', 'effect', 'fn', or 'test'), found ${got}",
+                "Place executable statements inside 'pub fn main() -> Nil { ... }' or 'test \"...\" { ... }'",
+            )
+            p.advance()
+        }
+    }
+
+    let module = Module {
+        file: file_name,
+        file_id,
+        items,
+        comments: move lex_out.comments,
+    }
+
+    ParseOutput {
+        module: move module,
+        next_expr_id: p.next_expr_id,
+        diagnostics: move p.diags,
+    }
+}
