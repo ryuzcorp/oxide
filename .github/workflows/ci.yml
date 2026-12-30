@@ -45,6 +45,12 @@ jobs:
           ./bin/oxide test examples
           ./scripts/conformance.sh
 
+      - name: Build playground & REPL site
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
   build:
     needs: test
     strategy:

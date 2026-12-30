@@ -1,0 +1,516 @@
+namespace oxide
+
+// WebAssembly C-ABI exports for the browser playground & REPL (oxide.build).
+// Uses safe slice buffers (`src: [u8], mut out: [u8] -> u32`):
+// returns exact UTF-8 byte length; if return value > out.len(), caller grows `out` and retries.
+
+priv fn wasm_write_out(s: str, mut out: [u8]) -> u32 {
+    let n = s.len()
+    if n <= out.len() {
+        for i in 0..n {
+            out[i] = s.byte(i)
+        }
+    }
+    n.to_u32()
+}
+
+priv fn wasm_validate_main(checked: CheckedProgram, file: str) -> Option<Diagnostic> {
+    let ridx = checked.root_idx.to_u64()
+    if ridx >= checked.modules.len() {
+        return .Some(make_file_error(
+            file,
+            "E0501",
+            "No module loaded from '${file}'",
+            "Verify the source is valid Oxide code",
+        ))
+    }
+    let lm = checked.modules[ridx]
+    for i in 0..lm.module.items.len() {
+        if lm.module.items[i] is .Fn(fd) {
+            if fd.name == "main" {
+                if !fd.is_pub {
+                    return .Some(make_error(
+                        checked.sm,
+                        "E0501",
+                        fd.span,
+                        "Entry point 'main' must be declared 'pub fn main() -> Nil'",
+                        "Add 'pub' before 'fn main() -> Nil'",
+                    ))
+                }
+                if fd.params.len() != 0 {
+                    return .Some(make_error(
+                        checked.sm,
+                        "E0501",
+                        fd.span,
+                        "Entry point 'main' cannot take parameters",
+                        "Use 'pub fn main() -> Nil'",
+                    ))
+                }
+                return .None
+            }
+        }
+    }
+    .Some(make_file_error(
+        file,
+        "E0501",
+        "Executable module '${file}' is missing 'pub fn main() -> Nil'",
+        "Add 'pub fn main() -> Nil { ... }'",
+    ))
+}
+
+priv fn wasm_encode_result_code(ok: bool, code: str, diags: [Diagnostic]) -> str {
+    let out = "{\"ok\":"
+    out.push(if ok { "true" } else { "false" })
+    out.push(",\"code\":")
+    out.push(std.json.encode<str>(code))
+    out.push(",\"diagnostics\":")
+    out.push(format_diagnostics_json(diags))
+    out.push("}")
+    out
+}
+
+priv fn wasm_encode_run(
+    ok: bool,
+    stdout: str,
+    stderr: str,
+    error_kind: str,
+    error_msg: str,
+    diags: [Diagnostic],
+) -> str {
+    let out = "{\"ok\":"
+    out.push(if ok { "true" } else { "false" })
+    out.push(",\"stdout\":")
+    out.push(std.json.encode<str>(stdout))
+    out.push(",\"stderr\":")
+    out.push(std.json.encode<str>(stderr))
+    out.push(",\"errorKind\":")
+    out.push(std.json.encode<str>(error_kind))
+    out.push(",\"error\":")
+    out.push(std.json.encode<str>(error_msg))
+    out.push(",\"diagnostics\":")
+    out.push(format_diagnostics_json(diags))
+    out.push("}")
+    out
+}
+
+priv fn wasm_encode_repl(
+    ok: bool,
+    kind: str,
+    value: str,
+    stdout: str,
+    stderr: str,
+    error_kind: str,
+    error_msg: str,
+    diags: [Diagnostic],
+    next_defs: str,
+    next_stmts: str,
+) -> str {
+    let out = "{\"ok\":"
+    out.push(if ok { "true" } else { "false" })
+    out.push(",\"kind\":")
+    out.push(std.json.encode<str>(kind))
+    out.push(",\"value\":")
+    out.push(std.json.encode<str>(value))
+    out.push(",\"stdout\":")
+    out.push(std.json.encode<str>(stdout))
+    out.push(",\"stderr\":")
+    out.push(std.json.encode<str>(stderr))
+    out.push(",\"errorKind\":")
+    out.push(std.json.encode<str>(error_kind))
+    out.push(",\"error\":")
+    out.push(std.json.encode<str>(error_msg))
+    out.push(",\"diagnostics\":")
+    out.push(format_diagnostics_json(diags))
+    out.push(",\"nextDefs\":")
+    out.push(std.json.encode<str>(next_defs))
+    out.push(",\"nextStmts\":")
+    out.push(std.json.encode<str>(next_stmts))
+    out.push("}")
+    out
+}
+
+priv fn wasm_trim(s: str) -> str {
+    let n = s.len()
+    let a: u64 = 0
+    while a < n && (s.byte(a) == ' ' || s.byte(a) == '\t' || s.byte(a) == '\n' || s.byte(a) == '\r') {
+        a = a + 1
+    }
+    let b = n
+    while b > a && (s.byte(b - 1) == ' ' || s.byte(b - 1) == '\t' || s.byte(b - 1) == '\n' || s.byte(b - 1) == '\r') {
+        b = b - 1
+    }
+    if a == 0 && b == n {
+        return s.clone()
+    }
+    let v: view str = s[a..b]
+    v.to_owned()
+}
+
+priv fn wasm_is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || b == '_'
+}
+
+priv fn wasm_is_ident_cont(b: u8) -> bool {
+    wasm_is_ident_start(b) || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+priv fn wasm_is_top_level_decl(trimmed: str) -> bool {
+    if trimmed.starts_with("import ") || trimmed.starts_with("import\t") { return true }
+    if trimmed.starts_with("pub ") || trimmed.starts_with("pub\t") { return true }
+    if trimmed.starts_with("type ") || trimmed.starts_with("type\t") { return true }
+    if trimmed.starts_with("effect ") || trimmed.starts_with("effect\t") { return true }
+    if trimmed.starts_with("test ") || trimmed.starts_with("test\"") { return true }
+    if trimmed.starts_with("fn ") || trimmed.starts_with("fn\t") {
+        let rest_v: view str = trimmed[3..trimmed.len()]
+        let rest = wasm_trim(rest_v.to_owned())
+        if rest.len() > 0 && wasm_is_ident_start(rest.byte(0)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn wasm_extract_simple_let_name(trimmed: str) -> Option<str> {
+    if !trimmed.starts_with("let ") {
+        return .None
+    }
+    let rest_v: view str = trimmed[4..trimmed.len()]
+    let rest = wasm_trim(rest_v.to_owned())
+    if rest.starts_with("assert ") || rest.len() == 0 {
+        return .None
+    }
+    if !wasm_is_ident_start(rest.byte(0)) {
+        return .None
+    }
+    let end: u64 = 1
+    while end < rest.len() && wasm_is_ident_cont(rest.byte(end)) {
+        end = end + 1
+    }
+    let after_v: view str = rest[end..rest.len()]
+    let after = wasm_trim(after_v.to_owned())
+    if after.starts_with("=") && !after.starts_with("==") {
+        let name_v: view str = rest[0..end]
+        return .Some(name_v.to_owned())
+    }
+    .None
+}
+
+priv fn wasm_is_let_stmt(trimmed: str) -> bool {
+    trimmed.starts_with("let ") || trimmed.starts_with("let\t")
+}
+
+priv fn wasm_line_count(s: str) -> u64 {
+    if s.is_empty() { return 0 }
+    let count: u64 = 1
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            count = count + 1
+        }
+    }
+    count
+}
+
+priv fn wasm_adjust_diags(diags: [Diagnostic], line_offset: u64, file: str) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    for i in 0..diags.len() {
+        let d = diags[i]
+        let adj_line = if d.line > line_offset { d.line - line_offset } else { 1 }
+        out.push(Diagnostic {
+            code: d.code.clone(),
+            severity: d.severity.clone(),
+            message: d.message.clone(),
+            file: file.clone(),
+            line: adj_line,
+            col: d.col,
+            span_start: 0,
+            span_end: 0,
+            hint: d.hint.clone(),
+        })
+    }
+    out
+}
+
+priv const REPL_SENTINEL: str = "__OX_REPL_VAL__:"
+
+priv fn wasm_split_sentinel(raw_stdout: str) -> (str, Option<str>) {
+    let lines = raw_stdout.lines()
+    let user_out = ""
+    let val_opt: Option<str> = .None
+    let found_idx: u64 = lines.len()
+    for i in 0..lines.len() {
+        if lines[i].starts_with(REPL_SENTINEL) {
+            found_idx = i
+            let v: view str = lines[i][REPL_SENTINEL.len()..lines[i].len()]
+            val_opt = .Some(v.to_owned())
+        }
+    }
+    for i in 0..lines.len() {
+        if i == found_idx { continue }
+        if !user_out.is_empty() { user_out.push("\n") }
+        user_out.push(lines[i])
+    }
+    if !user_out.is_empty() && raw_stdout.ends_with("\n") {
+        user_out.push("\n")
+    }
+    (user_out, val_opt)
+}
+
+priv fn wasm_has_interp_fn_err(diags: [Diagnostic]) -> bool {
+    for i in 0..diags.len() {
+        if diags[i].code == "E0301" && diags[i].message.contains("Cannot interpolate a function value") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn wasm_exec_bytecode_main(move bytecode: BytecodeProgram) -> (VmOutcome, str, str) {
+    provide { std.sys.Stdio.Capture, std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Env.Empty, std.sys.Process.Test } {
+        let .Some(main_id) = bytecode.main_fn_id else {
+            return (.Trapped("missing main function"), "", "")
+        }
+        let vm = Vm.new(move bytecode, [], false)
+        let outcome = vm.run_function(main_id)
+        let stdout = try { std.sys.Stdio.Capture.stdout_text()? } catch { _ => "" }
+        let stderr = try { std.sys.Stdio.Capture.stderr_text()? } catch { _ => "" }
+        (outcome, stdout, stderr)
+    }
+}
+
+priv fn wasm_exec_bytecode_fn(move bytecode: BytecodeProgram, fn_id: u32) -> (VmOutcome, str, str) {
+    provide { std.sys.Stdio.Capture, std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Env.Empty, std.sys.Process.Test } {
+        let vm = Vm.new(move bytecode, [], false)
+        let outcome = vm.run_function(fn_id)
+        let stdout = try { std.sys.Stdio.Capture.stdout_text()? } catch { _ => "" }
+        let stderr = try { std.sys.Stdio.Capture.stderr_text()? } catch { _ => "" }
+        (outcome, stdout, stderr)
+    }
+}
+
+priv fn wasm_check_json(src: str) -> str {
+    let loaded = load_single_source("main.oxi", src)
+    let checked = check_program(move loaded)
+    format_diagnostics_json(checked.diagnostics)
+}
+
+priv fn wasm_fmt_json(src: str) -> str {
+    match format_source("main.oxi", src) {
+        .Ok(formatted) => wasm_encode_result_code(true, formatted, []),
+        .Err(diags) => wasm_encode_result_code(false, src, diags),
+    }
+}
+
+priv fn wasm_build_js_json(src: str) -> str {
+    let loaded = load_single_source("main.oxi", src)
+    let checked = check_program(move loaded)
+    if checked.diagnostics.len() > 0 {
+        return wasm_encode_result_code(false, "", checked.diagnostics)
+    }
+    let js_mods = transpile_program_js(checked, .None, true)
+    let code = if js_mods.len() > 0 { js_mods[js_mods.len() - 1].code.clone() } else { "" }
+    wasm_encode_result_code(true, code, [])
+}
+
+priv fn wasm_run_json(src: str) -> str {
+    let loaded = load_single_source("main.oxi", src)
+    let checked = check_program(move loaded)
+    if checked.diagnostics.len() > 0 {
+        return wasm_encode_run(false, "", "", "check", "Check failed", checked.diagnostics)
+    }
+    if wasm_validate_main(checked, "main.oxi") is .Some(entry_err) {
+        return wasm_encode_run(false, "", "", "check", entry_err.message.clone(), [move entry_err])
+    }
+    let bytecode = compile_program(checked)
+    let (outcome, stdout, stderr) = wasm_exec_bytecode_main(move bytecode)
+    match outcome {
+        .Ok(_) => wasm_encode_run(true, stdout, stderr, "", "", []),
+        .Failed(err) => wasm_encode_run(false, stdout, stderr, "fail", err, []),
+        .Trapped(msg) => wasm_encode_run(false, stdout, stderr, "defect", msg, []),
+    }
+}
+
+priv fn wasm_test_json(src: str) -> str {
+    let loaded = load_single_source("main.oxi", src)
+    let checked = check_program(move loaded)
+    if checked.diagnostics.len() > 0 {
+        let out = "{\"ok\":false,\"passed\":0,\"failed\":0,\"results\":[],\"diagnostics\":"
+        out.push(format_diagnostics_json(checked.diagnostics))
+        out.push("}")
+        return out
+    }
+    let bytecode = compile_program(checked)
+    let tests = bytecode.tests.clone()
+    let passed: u64 = 0
+    let failed: u64 = 0
+    let results_json = "["
+    for ti in 0..tests.len() {
+        let t = tests[ti]
+        let (outcome, _stdout, _stderr) = wasm_exec_bytecode_fn(move bytecode.clone(), t.fn_id)
+        if ti > 0 { results_json.push(",") }
+        match outcome {
+            .Ok(_) => {
+                passed = passed + 1
+                results_json.push("{\"name\":")
+                results_json.push(std.json.encode<str>(t.name))
+                results_json.push(",\"line\":${t.line},\"ok\":true,\"error\":\"\"}")
+            },
+            .Failed(err) => {
+                failed = failed + 1
+                results_json.push("{\"name\":")
+                results_json.push(std.json.encode<str>(t.name))
+                results_json.push(",\"line\":${t.line},\"ok\":false,\"error\":")
+                results_json.push(std.json.encode<str>("cause[fail]: ${err}"))
+                results_json.push("}")
+            },
+            .Trapped(msg) => {
+                failed = failed + 1
+                results_json.push("{\"name\":")
+                results_json.push(std.json.encode<str>(t.name))
+                results_json.push(",\"line\":${t.line},\"ok\":false,\"error\":")
+                results_json.push(std.json.encode<str>("cause[defect]: ${msg}"))
+                results_json.push("}")
+            },
+        }
+    }
+    results_json.push("]")
+    let ok = failed == 0
+    let out = "{\"ok\":"
+    out.push(if ok { "true" } else { "false" })
+    out.push(",\"passed\":${passed},\"failed\":${failed},\"results\":")
+    out.push(results_json)
+    out.push(",\"diagnostics\":[]}")
+    out
+}
+
+priv fn wasm_eval_repl_json(req_str: str) -> str {
+    let cur = std.json.Cursor.new(req_str)
+    let defs_opt: Option<str> = try { .Some(cur.str_or("defs", "")?) } catch { _ => .None }
+    let .Some(defs) = defs_opt else {
+        return wasm_encode_repl(false, "error", "", "", "", "internal", "Invalid REPL JSON request", [], "", "")
+    }
+    let stmts = try { cur.str_or("stmts", "")? } catch { _ => "" }
+    let input = try { cur.str_or("input", "")? } catch { _ => "" }
+    let trimmed = wasm_trim(input)
+    if trimmed.is_empty() {
+        return wasm_encode_repl(true, "empty", "", "", "", "", "", [], defs, stmts)
+    }
+
+    // 1. Top-level declaration (`import`, `type`, `effect`, `fn name`, `pub ...`, `test`)
+    if wasm_is_top_level_decl(trimmed) {
+        let candidate_defs = if defs.is_empty() { trimmed.clone() } else { "${defs}\n${trimmed}" }
+        let line_offset = if defs.is_empty() { 0u64 } else { wasm_line_count(defs) }
+        let loaded = load_single_source("repl.oxi", candidate_defs)
+        let checked = check_program(move loaded)
+        if checked.diagnostics.len() > 0 {
+            let adj = wasm_adjust_diags(checked.diagnostics, line_offset, "repl")
+            return wasm_encode_repl(false, "error", "", "", "", "check", "Check failed", adj, defs, stmts)
+        }
+        return wasm_encode_repl(true, "def", "", "", "", "", "", [], candidate_defs, stmts)
+    }
+
+    // 2. Statement (`let ...`) or expression
+    let is_let = wasm_is_let_stmt(trimmed)
+    let let_name_opt: Option<str> = if is_let { wasm_extract_simple_let_name(trimmed) } else { .None }
+
+    let prefix = if defs.is_empty() { "" } else { "${defs}\n" }
+    let header_line = "pub fn main() -> Nil needs { Console, Env, Clock, Fs, Http } {\n"
+    let prior = if stmts.is_empty() { "" } else { "${stmts}\n" }
+    let header_lines = wasm_line_count(prefix) + 1 + wasm_line_count(prior)
+
+    let eval_src = if is_let {
+        match let_name_opt {
+            .Some(vname) => "${prefix}${header_line}${prior}${trimmed}\nConsole.print(\"${REPL_SENTINEL}$${${vname}}\")\nNil\n}\n",
+            .None => "${prefix}${header_line}${prior}${trimmed}\nNil\n}\n",
+        }
+    } else {
+        "${prefix}${header_line}${prior}let __ox_repl_val = (\n${trimmed}\n)\nConsole.print(\"${REPL_SENTINEL}$${__ox_repl_val}\")\nNil\n}\n"
+    }
+
+    let line_off = if is_let { header_lines } else { header_lines + 1 }
+    let loaded = load_single_source("repl.oxi", eval_src)
+    let checked = check_program(move loaded)
+    let used_fallback_no_interp = false
+
+    // If expression/let evaluated to a function value, retry without interpolation.
+    if checked.diagnostics.len() > 0 && wasm_has_interp_fn_err(checked.diagnostics) {
+        used_fallback_no_interp = true
+        let fallback_src = if is_let {
+            "${prefix}${header_line}${prior}${trimmed}\nNil\n}\n"
+        } else {
+            "${prefix}${header_line}${prior}let __ox_repl_val = (\n${trimmed}\n)\nNil\n}\n"
+        }
+        let loaded2 = load_single_source("repl.oxi", fallback_src)
+        checked = check_program(move loaded2)
+    }
+
+    if checked.diagnostics.len() > 0 {
+        let adj = wasm_adjust_diags(checked.diagnostics, line_off, "repl")
+        return wasm_encode_repl(false, "error", "", "", "", "check", "Check failed", adj, defs, stmts)
+    }
+
+    let bytecode = compile_program(checked)
+    let (outcome, raw_stdout, stderr) = wasm_exec_bytecode_main(move bytecode)
+    let (user_stdout, val_opt) = wasm_split_sentinel(raw_stdout)
+
+    match outcome {
+        .Ok(_) => {
+            let next_stmts = if is_let {
+                if stmts.is_empty() { trimmed.clone() } else { "${stmts}\n${trimmed}" }
+            } else {
+                stmts.clone()
+            }
+            let display_val = if used_fallback_no_interp {
+                "<fn>"
+            } else {
+                match val_opt {
+                    .Some(v) => v,
+                    .None => if is_let { "" } else { "Nil" },
+                }
+            }
+            let kind = if is_let { "let" } else { "expr" }
+            wasm_encode_repl(true, kind, display_val, user_stdout, stderr, "", "", [], defs, next_stmts)
+        },
+        .Failed(err) => {
+            wasm_encode_repl(false, "error", "", user_stdout, stderr, "fail", err, [], defs, stmts)
+        },
+        .Trapped(msg) => {
+            wasm_encode_repl(false, "error", "", user_stdout, stderr, "defect", msg, [], defs, stmts)
+        },
+    }
+}
+
+@export("oxide_check")
+pub fn oxide_check(src: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_lossy(src)
+    wasm_write_out(wasm_check_json(s), mut out)
+}
+
+@export("oxide_fmt")
+pub fn oxide_fmt(src: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_lossy(src)
+    wasm_write_out(wasm_fmt_json(s), mut out)
+}
+
+@export("oxide_build_js")
+pub fn oxide_build_js(src: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_lossy(src)
+    wasm_write_out(wasm_build_js_json(s), mut out)
+}
+
+@export("oxide_run")
+pub fn oxide_run(src: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_lossy(src)
+    wasm_write_out(wasm_run_json(s), mut out)
+}
+
+@export("oxide_test")
+pub fn oxide_test(src: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_lossy(src)
+    wasm_write_out(wasm_test_json(s), mut out)
+}
+
+@export("oxide_eval_repl")
+pub fn oxide_eval_repl(req: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_lossy(req)
+    wasm_write_out(wasm_eval_repl_json(s), mut out)
+}

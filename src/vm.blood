@@ -530,7 +530,7 @@ pub fn Vm.format_value(vm: Vm, val: Value) -> str {
     }
 }
 
-priv fn Vm.format_value_repr(vm: Vm, val: Value) -> str {
+pub fn Vm.format_value_repr(vm: Vm, val: Value) -> str {
     match val {
         .Str(sid) => "\"${vm.get_str(sid)}\"",
         _ => vm.format_value(val),
