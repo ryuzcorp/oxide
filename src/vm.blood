@@ -1354,6 +1354,26 @@ priv fn Vm.exec_builtin(
             }
         }
     }
+    if name == "ui.mount_app" {
+        if args.len() == 5 && (args[0] is .Str(ts)) {
+            let target = vm.get_str(ts)
+            let init_model = args[1]
+            let view_fn = args[3]
+            let on_ready_fn = args[4]
+            let noop_send = vm.intern_builtin("ui.__noop")
+            match vm.invoke_reentrant(view_fn, [init_model, noop_send]) {
+                .Done(v) => {
+                    if v is .VNode(vid) {
+                        let _ = vm.ui_paint_vnode(target, vid)
+                    }
+                },
+                .Failed(e) => return .Failed(e),
+                .Trapped(msg) => return .Trapped(msg.clone()),
+                .Continue => {},
+            }
+            return vm.invoke_reentrant(on_ready_fn, [noop_send])
+        }
+    }
     if name == "ui.__noop" {
         return .Done(.Nil)
     }

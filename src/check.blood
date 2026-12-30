@@ -830,7 +830,7 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
     reg_builtin(mut ck, "ui.paint", [], [], [], [.Str, vnode_ty.clone()], .Nil, NeedsRow { effects: ["Renderer"], row_var: .None }, FailsRow.empty())
     let send_fn_ty: Ty = .Fn { params: [.Skolem("msg")], ret: Box.new(.Nil), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }
     let update_fn_ty: Ty = .Fn { params: [.Skolem("m"), .Skolem("msg")], ret: Box.new(.Skolem("m")), needs_row: eff_e.clone(), fails_row: fail_err.clone() }
-    let view_fn_ty: Ty = .Fn { params: [.Skolem("m"), send_fn_ty], ret: Box.new(vnode_ty.clone()), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }
+    let view_fn_ty: Ty = .Fn { params: [.Skolem("m"), send_fn_ty.clone()], ret: Box.new(vnode_ty.clone()), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }
     reg_builtin(
         mut ck,
         "ui.mount",
@@ -841,6 +841,25 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
         .Nil,
         NeedsRow { effects: ["Renderer", "'e"], row_var: .None },
         fail_err.clone(),
+    )
+    let eff_e2 = NeedsRow { effects: ["'e2"], row_var: .None }
+    let fail_err2 = FailsRow { errors: [.Skolem("'err2")], row_var: .None }
+    let on_ready_fn_ty: Ty = .Fn {
+        params: [send_fn_ty.clone()],
+        ret: Box.new(.Nil),
+        needs_row: eff_e2,
+        fails_row: fail_err2,
+    }
+    reg_builtin(
+        mut ck,
+        "ui.mount_app",
+        ["m", "msg"],
+        ["e", "e2"],
+        ["err", "err2"],
+        [.Str, .Skolem("m"), update_fn_ty.clone(), view_fn_ty.clone(), on_ready_fn_ty],
+        .Nil,
+        NeedsRow { effects: ["Renderer", "'e", "'e2"], row_var: .None },
+        FailsRow { errors: [.Skolem("'err"), .Skolem("'err2")], row_var: .None },
     )
     reg_builtin(
         mut ck,
@@ -1028,10 +1047,10 @@ priv fn web_type_property(type_key: str, prop: str) -> Option<Ty> {
         if prop == "event_type" || prop == "value" || prop == "key" {
             return .Some(.Str)
         }
-        if prop == "checked" {
+        if prop == "checked" || prop == "ctrl_key" || prop == "meta_key" || prop == "shift_key" {
             return .Some(.Bool)
         }
-        if prop == "client_x" || prop == "client_y" {
+        if prop == "client_x" || prop == "client_y" || prop == "pointer_id" {
             return .Some(.Int)
         }
     }

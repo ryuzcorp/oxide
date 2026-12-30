@@ -1,0 +1,390 @@
+// The oxide.build playground & REPL frontend — written in Oxide!
+// Uses Oxide's renderer-less Elm architecture (`ui.mount_app` + `WebRenderer`),
+// exhaustive `Msg` matching, explicit browser capabilities (`Renderer`, `Storage`),
+// and StyleX + `coatx` + `ghostty-web` + `oxide.wasm` via `./host.js`.
+import "./host.js" as host
+
+pub type AppModel {
+  AppModel(String, String, String, String, String, Bool, String, String, String, Int, String, String, String, Bool)
+}
+
+pub type Msg {
+  WasmReady(String)
+  WasmFailed(String)
+  SessionUpdated(String)
+  SelectExample(String)
+  EditCode(String)
+  RunCode
+  CheckCode
+  TestCode
+  FormatCode
+  SetTab(String)
+  ToggleTheme
+  CopyResult
+  ResetCopyLabel
+  ReplCmd(String)
+}
+
+pub fn load_theme() -> String
+  needs { Storage }
+{
+  case local_storage.get("oxide.theme.v1") {
+    .Some(t) if t == "light" -> "light"
+    _ -> "dark"
+  }
+}
+
+pub fn initial_model(theme_mode: String) -> AppModel {
+  let code = host.default_code()
+  host.set_code_ref(code)
+  .AppModel(theme_mode, "hello", code, "output", "loading wasm…", False, "<span style=\"opacity:0.65\">Loading oxide.wasm…</span>", "[]", "<span style=\"opacity:0.65\">ES module output appears here.</span>", 0, "", "0 defs · 0 lets", "ok", False)
+}
+
+pub fn update(m: AppModel, msg: Msg) -> AppModel
+  needs { Storage }
+{
+  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied) = m
+  case msg {
+    .WasmReady(label) -> {
+      let r = host.exec_run(code)
+      let next_out = host.json_str(r, "html", "")
+      let next_diags = host.json_str(r, "diags", "[]")
+      let next_count = float.round(host.json_num(r, "count"))
+      let next_timing = host.json_str(r, "timing", "")
+      let next_tab = case host.json_bool(r, "openDiag") {
+        True -> "diagnostics"
+        False -> "output"
+      }
+      .AppModel(theme_mode, ex_id, code, next_tab, label, True, next_out, next_diags, js_html, next_count, next_timing, session_meta, "ok", copied)
+    }
+    .WasmFailed(err) -> .AppModel(theme_mode, ex_id, code, "output", "wasm failed", False, "Failed to load oxide.wasm: ${err}", "[]", js_html, 0, "", session_meta, "err", copied)
+    .SessionUpdated(meta) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, meta, wasm_state, copied)
+    .SelectExample(next_ex) -> {
+      let next_code = host.example_code(next_ex)
+      host.set_code_ref(next_code)
+      case wasm_ready {
+        True -> {
+          let r = host.exec_run(next_code)
+          let next_out = host.json_str(r, "html", "")
+          let next_diags = host.json_str(r, "diags", "[]")
+          let next_count = float.round(host.json_num(r, "count"))
+          let next_timing = host.json_str(r, "timing", "")
+          let next_js = case tab == "js" {
+            True -> host.json_str(host.exec_build_js(next_code), "html", js_html)
+            False -> js_html
+          }
+          .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, next_out, next_diags, next_js, next_count, next_timing, session_meta, wasm_state, copied)
+        }
+        False -> .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_html, "[]", js_html, 0, timing, session_meta, wasm_state, copied)
+      }
+    }
+    .EditCode(next_code) -> {
+      host.set_code_ref(next_code)
+      case tab == "js" && wasm_ready {
+        True -> {
+          let jr = host.exec_build_js(next_code)
+          .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_html, host.json_str(jr, "diags", diags_json), host.json_str(jr, "html", js_html), float.round(host.json_num(jr, "count")), timing, session_meta, wasm_state, copied)
+        }
+        False -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied)
+      }
+    }
+    .RunCode -> case wasm_ready {
+      False -> m
+      True -> {
+        let r = host.exec_run(code)
+        let next_tab = case host.json_bool(r, "openDiag") {
+          True -> "diagnostics"
+          False -> "output"
+        }
+        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, host.json_str(r, "html", ""), host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), host.json_str(r, "timing", ""), session_meta, wasm_state, copied)
+      }
+    }
+    .CheckCode -> case wasm_ready {
+      False -> m
+      True -> {
+        let r = host.exec_check(code)
+        let next_tab = case host.json_bool(r, "openDiag") {
+          True -> "diagnostics"
+          False -> "output"
+        }
+        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, host.json_str(r, "html", ""), host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), host.json_str(r, "timing", ""), session_meta, wasm_state, copied)
+      }
+    }
+    .TestCode -> case wasm_ready {
+      False -> m
+      True -> {
+        let r = host.exec_test(code)
+        let next_tab = case host.json_bool(r, "openDiag") {
+          True -> "diagnostics"
+          False -> "output"
+        }
+        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, host.json_str(r, "html", ""), host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), host.json_str(r, "timing", ""), session_meta, wasm_state, copied)
+      }
+    }
+    .FormatCode -> case wasm_ready {
+      False -> m
+      True -> {
+        let r = host.exec_fmt(code)
+        case host.json_bool(r, "ok") {
+          True -> {
+            let formatted = host.json_str(r, "code", code)
+            host.set_code_ref(formatted)
+            .AppModel(theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_html, "[]", js_html, 0, timing, session_meta, wasm_state, copied)
+          }
+          False -> .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, out_html, host.json_str(r, "diags", "[]"), js_html, float.round(host.json_num(r, "count")), timing, session_meta, wasm_state, copied)
+        }
+      }
+    }
+    .SetTab(next_tab) -> case next_tab == "js" && wasm_ready {
+      True -> {
+        let jr = host.exec_build_js(code)
+        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_html, host.json_str(jr, "diags", diags_json), host.json_str(jr, "html", js_html), float.round(host.json_num(jr, "count")), timing, session_meta, wasm_state, copied)
+      }
+      False -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied)
+    }
+    .ToggleTheme -> {
+      let next_mode = case theme_mode {
+        "dark" -> "light"
+        _ -> "dark"
+      }
+      local_storage.set("oxide.theme.v1", next_mode)
+      host.repl_set_theme(next_mode)
+      .AppModel(next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied)
+    }
+    .CopyResult -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, True)
+    .ResetCopyLabel -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, False)
+    .ReplCmd(cmd) -> {
+      host.repl_cmd(cmd)
+      m
+    }
+  }
+}
+
+pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View {
+  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_html, diags_json, js_html, diag_count, timing, session_meta, wasm_state, copied) = m
+  let wasm_badge_cls = case wasm_state {
+    "ok" -> case wasm_ready {
+      True -> host.cls("badge_success")
+      False -> host.cls("badge_secondary")
+    }
+    "err" -> host.cls("badge_error")
+    _ -> host.cls("badge_secondary")
+  }
+  let theme_title = case theme_mode {
+    "dark" -> "Switch to light theme"
+    _ -> "Switch to dark theme"
+  }
+  let copy_label = case copied {
+    True -> "Copied!"
+    False -> "Copy"
+  }
+  let diag_badge = case diag_count > 0 {
+    True -> <span class={host.cls("tab_badge")}>{"${diag_count}"}</span>
+    False -> ui.none()
+  }
+  let out_tab_cls = case tab == "output" {
+    True -> host.cls("tab_active")
+    False -> host.cls("tab_idle")
+  }
+  let diag_tab_cls = case tab == "diagnostics" {
+    True -> host.cls("tab_active")
+    False -> host.cls("tab_idle")
+  }
+  let js_tab_cls = case tab == "js" {
+    True -> host.cls("tab_active")
+    False -> host.cls("tab_idle")
+  }
+  let out_panel_cls = case tab == "output" {
+    True -> host.cls("panel_active")
+    False -> host.cls("panel_hidden")
+  }
+  let diag_panel_cls = case tab == "diagnostics" {
+    True -> host.cls("panel_active")
+    False -> host.cls("panel_hidden")
+  }
+  let js_panel_cls = case tab == "js" {
+    True -> host.cls("panel_active")
+    False -> host.cls("panel_hidden")
+  }
+  let is_disabled = case wasm_ready {
+    True -> False
+    False -> True
+  }
+  <div key="app-shell" class={host.app_class(theme_mode)} style={host.app_style(theme_mode)}>
+    <header class={host.cls("topbar")}>
+      <div class={host.cls("brand")}>
+        <span>{ui.raw(host.logo_svg())}</span>
+        <span class={host.cls("wordmark")}>{"oxide"}</span>
+        <span class={host.cls("domain")}>{"oxide.build"}</span>
+        <span class={host.cls("version")}>{"v0.1"}</span>
+      </div>
+      <div class={host.cls("toolbar")}>
+        <div class={host.cls("select_wrap")} title="Load an example program">
+          <select id="example-select" aria-label="Example program" class={host.cls("select")} value={ex_id} on_change={fn(ev: Event) -> Nil {
+            send(.SelectExample(ev.value))
+          }}>{ui.raw(host.examples_options_html(ex_id))}</select>
+          <span class={host.cls("select_icon")} aria-hidden="true">{ui.raw(host.chevron_svg())}</span>
+        </div>
+        <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
+          send(.RunCode)
+        }}>{"▶ Run"}</button>
+        <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Type & effect check" on_click={fn(_ev: Event) -> Nil {
+          send(.CheckCode)
+        }}>{"Check"}</button>
+        <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Run top-level tests" on_click={fn(_ev: Event) -> Nil {
+          send(.TestCode)
+        }}>{"Test"}</button>
+        <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Format code (Ctrl/Cmd+Shift+F)" on_click={fn(_ev: Event) -> Nil {
+          send(.FormatCode)
+        }}>{"Format"}</button>
+      </div>
+      <div class={host.cls("status_group")}>
+        <span class={wasm_badge_cls}>{wasm_label}</span>
+        <button type="button" class={host.cls("btn_theme")} title={theme_title} aria-label="Toggle theme" on_click={fn(_ev: Event) -> Nil {
+          send(.ToggleTheme)
+        }}>{ui.raw(host.theme_icon_svg(theme_mode))}</button>
+        <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">{"GitHub"}</a>
+        <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide/blob/main/DOCS.md" target="_blank" rel="noreferrer">{"Docs"}</a>
+      </div>
+    </header>
+    <main id="workspace" class={host.cls("workspace")}>
+      <section id="upper-pane" class={host.cls("upper_pane")} style={host.upper_flex_style()}>
+        <div id="editor-pane" class={host.cls("editor_pane")} style={host.editor_flex_style()}>
+          <div class={host.cls("pane_header")}>
+            <div class={host.cls("pane_title")}>
+              <span class={host.cls("dot_oxide")}></span>
+              <span>{"main.oxi"}</span>
+            </div>
+            <div class={host.cls("pane_meta_desktop")}>
+              <kbd class={host.cls("kbd")}>{"Ctrl+↵"}</kbd>
+              {" run · "}
+              <kbd class={host.cls("kbd")}>{"Ctrl+⇧+F"}</kbd>
+              {" format"}
+            </div>
+          </div>
+          <div class={host.cls("editor_body")}>
+            <div id="editor-gutter" class={host.cls("gutter")} aria-hidden="true">{ui.raw(host.render_gutter_html(code, diags_json))}</div>
+            <div class={host.cls("editor_stage")}>
+              <pre id="highlight-layer" class={host.cls("highlight_layer")} aria-hidden="true">
+                <code>{ui.raw(host.render_oxide_html(code))}</code>
+              </pre>
+              <textarea id="editor-input" class={host.cls("editor_input")} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Oxide source editor" value={code} on_input={fn(ev: Event) -> Nil {
+                send(.EditCode(ev.value))
+                host.sync_scroll()
+              }} on_scroll={fn(_ev: Event) -> Nil {
+                host.sync_scroll()
+              }} on_keydown={fn(ev: Event) -> Nil {
+                host.handle_editor_key(ev, fn() -> Nil {
+                  send(.RunCode)
+                }, fn() -> Nil {
+                  send(.FormatCode)
+                }, fn(next_c: String) -> Nil {
+                  send(.EditCode(next_c))
+                })
+              }}>{code}</textarea>
+            </div>
+          </div>
+        </div>
+        <div id="splitter-v" class={host.cls("splitter_v")} role="separator" aria-orientation="vertical" tabindex="0" on_pointerdown={fn(ev: Event) -> Nil {
+          host.start_drag_v(ev)
+        }}>
+          <span class={host.cls("grip_v")}></span>
+        </div>
+        <div class={host.cls("result_pane")}>
+          <div class={host.cls("pane_header")}>
+            <div class={host.cls("tabs_list")} role="tablist">
+              <button type="button" class={out_tab_cls} role="tab" aria-selected={tab == "output"} on_click={fn(_ev: Event) -> Nil {
+                send(.SetTab("output"))
+              }}>{"Output"}</button>
+              <button type="button" class={diag_tab_cls} role="tab" aria-selected={tab == "diagnostics"} on_click={fn(_ev: Event) -> Nil {
+                send(.SetTab("diagnostics"))
+              }}>
+                {"Diagnostics"}
+                {diag_badge}
+              </button>
+              <button type="button" class={js_tab_cls} role="tab" aria-selected={tab == "js"} on_click={fn(_ev: Event) -> Nil {
+                send(.SetTab("js"))
+              }}>{"JS (ESM)"}</button>
+            </div>
+            <div class={host.cls("pane_actions")}>
+              <span class={host.cls("pane_meta")}>{timing}</span>
+              <button type="button" class={host.cls("btn_mini")} title="Copy current result" on_click={fn(_ev: Event) -> Nil {
+                host.copy_active(tab, fn() -> Nil {
+                  send(.CopyResult)
+                }, fn() -> Nil {
+                  send(.ResetCopyLabel)
+                })
+              }}>{copy_label}</button>
+            </div>
+          </div>
+          <div class={host.cls("result_body")}>
+            <div class={out_panel_cls} role="tabpanel">
+              <pre class={host.cls("output_view")}>{ui.raw(out_html)}</pre>
+            </div>
+            <div class={diag_panel_cls} role="tabpanel">
+              <div id="diag-list" class={host.cls("diag_list")}>{ui.raw(host.render_diag_list_html(diags_json))}</div>
+            </div>
+            <div class={js_panel_cls} role="tabpanel">
+              <pre class={host.cls("js_view")}>
+                <code>{ui.raw(js_html)}</code>
+              </pre>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div id="splitter-h" class={host.cls("splitter_h")} role="separator" aria-orientation="horizontal" tabindex="0" on_pointerdown={fn(ev: Event) -> Nil {
+        host.start_drag_h(ev)
+      }}>
+        <span class={host.cls("grip_h")}></span>
+      </div>
+      <section class={host.cls("repl_pane")}>
+        <div class={host.cls("pane_header")}>
+          <div class={host.cls("pane_title")}>
+            <span class={host.cls("dot_green")}></span>
+            <span>{"REPL"}</span>
+            <span class={host.cls("badge_secondary")}>{"ghostty-web"}</span>
+            <span class={host.cls("pane_meta_desktop")}>{session_meta}</span>
+          </div>
+          <div class={host.cls("pane_actions")}>
+            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+              send(.ReplCmd(":load"))
+            }}>{":load"}</button>
+            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+              send(.ReplCmd(":run"))
+            }}>{":run"}</button>
+            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+              send(.ReplCmd(":defs"))
+            }}>{":defs"}</button>
+            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+              send(.ReplCmd(":reset"))
+            }}>{":reset"}</button>
+            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+              send(.ReplCmd(":clear"))
+            }}>{":clear"}</button>
+          </div>
+        </div>
+        <div key="terminal-container" id="terminal-container" data-ox-ignore="true" class={host.cls("terminal_wrap")}></div>
+      </section>
+    </main>
+  </div>
+}
+
+pub fn main() -> Nil
+  needs { Renderer, Storage }
+{
+  let mode = load_theme()
+  let init_m = initial_model(mode)
+  provide { Renderer: WebRenderer } {
+    ui.mount_app("#app", init_m, update, view, fn(send: fn(Msg) -> Nil) -> Nil {
+      host.after_render()
+      host.boot_runtime(mode, fn(label: String) -> Nil {
+        send(.WasmReady(label))
+        host.after_render()
+      }, fn(err: String) -> Nil {
+        send(.WasmFailed(err))
+      }, fn(meta: String) -> Nil {
+        send(.SessionUpdated(meta))
+      })
+    })
+  }
+}

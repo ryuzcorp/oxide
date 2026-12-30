@@ -40,8 +40,8 @@ jobs:
 
       - name: Format, check, test examples & conformance
         run: |
-          ./bin/oxide fmt --check examples tests/conformance
-          ./bin/oxide check examples tests/conformance
+          ./bin/oxide fmt --check examples tests/conformance web/src/app.oxi
+          ./bin/oxide check examples tests/conformance web/src/app.oxi
           ./bin/oxide test examples
           ./scripts/conformance.sh
 

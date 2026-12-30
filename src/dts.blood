@@ -1704,6 +1704,73 @@ priv fn definitely_typed_name(spec: str) -> str {
     }
 }
 
+priv fn split_npm_subpath(spec: str) -> (str, Option<str>) {
+    if spec.starts_with("@") {
+        let first_slash: Option<u64> = try { .Some(spec.find("/")?) } catch { _ => .None }
+        if first_slash is .Some(s1) {
+            let tail_v: view str = spec[s1 + 1..spec.len()]
+            let tail = tail_v.to_owned()
+            let second_slash: Option<u64> = try { .Some(tail.find("/")?) } catch { _ => .None }
+            if second_slash is .Some(s2) {
+                let pkg_v: view str = spec[0..s1 + 1 + s2]
+                let sub_v: view str = tail[s2 + 1..tail.len()]
+                return (pkg_v.to_owned(), .Some("./${sub_v.to_owned()}"))
+            }
+        }
+        return (spec.clone(), .None)
+    }
+    let slash_opt: Option<u64> = try { .Some(spec.find("/")?) } catch { _ => .None }
+    if slash_opt is .Some(s1) {
+        let pkg_v: view str = spec[0..s1]
+        let sub_v: view str = spec[s1 + 1..spec.len()]
+        return (pkg_v.to_owned(), .Some("./${sub_v.to_owned()}"))
+    }
+    (spec.clone(), .None)
+}
+
+priv fn resolve_pkg_export_field(pkg_dir: str, subpath: str, prefer_types: bool) -> Option<str> needs { std.sys.Fs } {
+    let pkg_json_path = std.path.join(pkg_dir, "package.json")
+    if !(try { std.sys.Fs.exists(pkg_json_path)? } catch { _ => false }) {
+        return .None
+    }
+    let pjson_opt: Option<str> = try { .Some(std.sys.Fs.read_text(pkg_json_path)?) } catch { _ => .None }
+    let .Some(pjson) = pjson_opt else { return .None }
+    let cur = std.json.Cursor.new(pjson)
+    let exp_opt: Option<std.json.Cursor> = try { cur.opt_field("exports")? } catch { _ => .None }
+    let .Some(exp) = exp_opt else { return .None }
+    let entry_opt: Option<std.json.Cursor> = try { exp.opt_field(subpath)? } catch { _ => .None }
+    let .Some(entry) = entry_opt else { return .None }
+    let as_str: Option<str> = try { .Some(entry.as_str()?) } catch { _ => .None }
+    if as_str is .Some(s) {
+        let c = std.path.normalize(std.path.join(pkg_dir, s))
+        if (try { std.sys.Fs.exists(c)? } catch { _ => false }) {
+            return .Some(c)
+        }
+        return .None
+    }
+    if prefer_types {
+        if (try { entry.opt_str("types")? } catch { _ => .None }) is .Some(ts) {
+            let c = std.path.normalize(std.path.join(pkg_dir, ts))
+            if (try { std.sys.Fs.exists(c)? } catch { _ => false }) {
+                return .Some(c)
+            }
+        }
+    }
+    if (try { entry.opt_str("import")? } catch { _ => .None }) is .Some(imp) {
+        let c = std.path.normalize(std.path.join(pkg_dir, imp))
+        if (try { std.sys.Fs.exists(c)? } catch { _ => false }) {
+            return .Some(c)
+        }
+    }
+    if (try { entry.opt_str("default")? } catch { _ => .None }) is .Some(defp) {
+        let c = std.path.normalize(std.path.join(pkg_dir, defp))
+        if (try { std.sys.Fs.exists(c)? } catch { _ => false }) {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
 pub fn resolve_npm_dts_path(start_dir: str, spec: str) -> Option<(str, bool)> needs { std.sys.Fs } {
     // Returns `(dts_file_path, is_ambient_only)`
     if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with("/") {
@@ -1760,6 +1827,16 @@ pub fn resolve_npm_dts_path(start_dir: str, spec: str) -> Option<(str, bool)> ne
             // 2. Package directory `node_modules/<spec>`
             if resolve_dts_in_pkg_dir(target) is .Some(found) {
                 return .Some((found, is_ambient))
+            }
+            // 2b. Package `exports` subpath lookup (e.g. `coatx/button` -> `./button`)
+            let (base_pkg, sub_opt) = split_npm_subpath(spec)
+            if sub_opt is .Some(subpath) {
+                let base_dir = std.path.join(nm, base_pkg)
+                if resolve_pkg_export_field(base_dir, subpath, true) is .Some(exp_dts) {
+                    if exp_dts.ends_with(".d.ts") || exp_dts.ends_with(".d.mts") {
+                        return .Some((exp_dts, false))
+                    }
+                }
             }
             // 3. DefinitelyTyped fallback `node_modules/@types/<spec>`
             if !spec.starts_with("@types/") {
@@ -1827,6 +1904,14 @@ pub fn resolve_untyped_js_module(start_dir: str, spec: str) -> Option<Option<str
             {
                 let none_path: Option<str> = .None
                 return .Some(none_path)
+            }
+            let (base_pkg, sub_opt) = split_npm_subpath(spec)
+            if sub_opt is .Some(subpath) {
+                let base_dir = std.path.join(nm, base_pkg)
+                if resolve_pkg_export_field(base_dir, subpath, false) is .Some(_exp_js) {
+                    let none_path: Option<str> = .None
+                    return .Some(none_path)
+                }
             }
         }
         let parent = try { std.path.parent(d)? } catch { _ => break .None }

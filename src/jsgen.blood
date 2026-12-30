@@ -202,6 +202,34 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     }
     return host.Renderer;
   };
+  const SVG_TAGS = new Set(["svg", "path", "rect", "circle", "line", "polyline", "polygon", "ellipse", "g", "defs", "use"]);
+  const BOOL_PROPS = new Set(["disabled", "checked", "selected", "readonly"]);
+  const syncAttrsAndEvs = (target, next) => {
+    for (const a of Array.from(next.attributes)) {
+      if (target.getAttribute(a.name) !== a.value) target.setAttribute(a.name, a.value);
+      if (BOOL_PROPS.has(a.name) && a.name in target) target[a.name] = true;
+    }
+    for (const a of Array.from(target.attributes)) {
+      if (!next.hasAttribute(a.name)) {
+        target.removeAttribute(a.name);
+        if (BOOL_PROPS.has(a.name) && a.name in target) target[a.name] = false;
+      }
+    }
+    if (target.__oxEvs) {
+      for (const [ev, fn] of target.__oxEvs) target.removeEventListener(ev, fn);
+      target.__oxEvs = [];
+    }
+    if (next.__oxEvs && next.__oxEvs.length > 0) {
+      target.__oxEvs = next.__oxEvs;
+      for (const [ev, fn] of target.__oxEvs) target.addEventListener(ev, fn);
+    }
+  };
+  const syncFormValue = (target, next) => {
+    const tag = target.tagName;
+    if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") {
+      if (target.value !== next.value) target.value = next.value;
+    }
+  };
   const materializeWith = (renderer, v, out = []) => {
     if (!v || !v.$vnode || v.kind === "none") return out;
     if (v.kind === "text") {
@@ -209,7 +237,11 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
       return out;
     }
     if (v.kind === "raw") {
-      out.push(renderer.create_text(String(v.raw)));
+      if (renderer.create_raw) {
+        out.push(renderer.create_raw(String(v.raw)));
+      } else {
+        out.push(renderer.create_text(String(v.raw)));
+      }
       return out;
     }
     if (v.kind === "keyed") {
@@ -238,9 +270,13 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
         renderer.set_attr(el, k, fmt(val));
       }
     }
-    const kids = [];
-    for (const c of v.children) materializeWith(renderer, c, kids);
-    renderer.place_children(el, listFromArray(kids));
+    if (v.children.length === 1 && v.children[0]?.kind === "raw" && renderer.set_raw) {
+      renderer.set_raw(el, String(v.children[0].raw));
+    } else {
+      const kids = [];
+      for (const c of v.children) materializeWith(renderer, c, kids);
+      renderer.place_children(el, listFromArray(kids));
+    }
     out.push(el);
     return out;
   };
@@ -260,32 +296,31 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
         const match = keyed.get(nextKey);
         if (match !== cur) parent.insertBefore(match, cur ?? null);
         if (match.nodeType === 1 && next.nodeType === 1) {
-          for (const a of Array.from(next.attributes)) {
-            if (match.getAttribute(a.name) !== a.value) match.setAttribute(a.name, a.value);
+          syncAttrsAndEvs(match, next);
+          if (next.__oxRaw !== undefined) {
+            if (match.__oxRaw !== next.__oxRaw) {
+              match.__oxRaw = next.__oxRaw;
+              match.innerHTML = next.__oxRaw;
+            }
+          } else if (!match.hasAttribute("data-ox-ignore") && match.tagName !== "TEXTAREA") {
+            morphDomChildren(match, Array.from(next.childNodes));
           }
-          for (const a of Array.from(match.attributes)) {
-            if (!next.hasAttribute(a.name)) match.removeAttribute(a.name);
-          }
-          morphDomChildren(match, Array.from(next.childNodes));
+          syncFormValue(match, next);
         }
         keyed.delete(nextKey);
       } else if (cur && cur.nodeType === 3 && next.nodeType === 3) {
         if (cur.textContent !== next.textContent) cur.textContent = next.textContent;
       } else if (cur && cur.nodeType === 1 && next.nodeType === 1 && cur.tagName === next.tagName) {
-        for (const a of Array.from(next.attributes)) {
-          if (cur.getAttribute(a.name) !== a.value) cur.setAttribute(a.name, a.value);
-        }
-        for (const a of Array.from(cur.attributes)) {
-          if (!next.hasAttribute(a.name)) cur.removeAttribute(a.name);
-        }
-        if (next.__oxEvs) {
-          if (cur.__oxEvs) {
-            for (const [ev, fn] of cur.__oxEvs) cur.removeEventListener(ev, fn);
+        syncAttrsAndEvs(cur, next);
+        if (next.__oxRaw !== undefined) {
+          if (cur.__oxRaw !== next.__oxRaw) {
+            cur.__oxRaw = next.__oxRaw;
+            cur.innerHTML = next.__oxRaw;
           }
-          cur.__oxEvs = next.__oxEvs;
-          for (const [ev, fn] of cur.__oxEvs) cur.addEventListener(ev, fn);
+        } else if (!cur.hasAttribute("data-ox-ignore") && cur.tagName !== "TEXTAREA") {
+          morphDomChildren(cur, Array.from(next.childNodes));
         }
-        morphDomChildren(cur, Array.from(next.childNodes));
+        syncFormValue(cur, next);
       } else if (cur) {
         parent.replaceChild(next, cur);
       } else {
@@ -303,8 +338,12 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     value: String(ev?.target?.value ?? ""),
     checked: Boolean(ev?.target?.checked ?? false),
     key: String(ev?.key ?? ""),
+    ctrl_key: Boolean(ev?.ctrlKey ?? false),
+    meta_key: Boolean(ev?.metaKey ?? false),
+    shift_key: Boolean(ev?.shiftKey ?? false),
     client_x: Math.trunc(ev?.clientX ?? 0),
     client_y: Math.trunc(ev?.clientY ?? 0),
+    pointer_id: Math.trunc(ev?.pointerId ?? 0),
   });
   const createDom = (v) => {
     if (!v || !v.$vnode || v.kind === "none") return document.createComment("");
@@ -607,6 +646,20 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
       renderer.mount_root(String(target), listFromArray(initialNodes));
       return null;
     },
+    "ui.mount_app": (target, init, update, view, onReady) => {
+      const renderer = currentRenderer();
+      let model = init;
+      const send = (msg) => {
+        model = update(model, msg);
+        const nodes = materializeWith(renderer, view(model, send), []);
+        renderer.mount_root(String(target), listFromArray(nodes));
+        return null;
+      };
+      const initialNodes = materializeWith(renderer, view(model, send), []);
+      renderer.mount_root(String(target), listFromArray(initialNodes));
+      if (typeof onReady === "function") onReady(send);
+      return null;
+    },
     "ui.simulate_model": (init, update, msgs) => {
       let model = init;
       for (const msg of listToArray(msgs)) model = update(model, msg);
@@ -829,9 +882,22 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
       return {
         create_element: (tag) => {
           if (typeof document === "undefined") return { $rnode: true, isText: false, tag, attrs: {}, children: [], events: [] };
-          return tag === "svg" ? document.createElementNS(SVG_NS, "svg") : document.createElement(tag);
+          return SVG_TAGS.has(tag) ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
         },
         create_text: (txt) => (typeof document === "undefined" ? { $rnode: true, isText: true, tag: "#text", text: String(txt) } : document.createTextNode(String(txt))),
+        create_raw: (html) => {
+          if (typeof document === "undefined") return { $rnode: true, isText: true, tag: "#raw", text: String(html) };
+          const s = document.createElement("span");
+          s.style.display = "contents";
+          s.__oxRaw = String(html);
+          s.innerHTML = String(html);
+          return s;
+        },
+        set_raw: (el, html) => {
+          if (el?.$rnode) { el.children = [{ $rnode: true, isText: true, tag: "#raw", text: String(html) }]; return null; }
+          if (el) { el.__oxRaw = String(html); el.innerHTML = String(html); }
+          return null;
+        },
         set_attr: (el, k, v) => {
           if (el?.$rnode) { el.attrs[k] = String(v); return null; }
           if (!el?.setAttribute) return null;

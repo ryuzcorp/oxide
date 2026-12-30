@@ -6,7 +6,7 @@
     <title>oxide.build — Playground &amp; REPL</title>
     <meta
       name="description"
-      content="Run Oxide directly in your browser via WebAssembly with an interactive Ghostty-powered REPL."
+      content="Run Oxide directly in your browser via WebAssembly with an interactive Ghostty-powered REPL — written in Oxide."
     />
     <link
       rel="icon"
@@ -15,123 +15,7 @@
     />
   </head>
   <body>
-    <div id="app">
-      <header id="topbar">
-        <div id="brand">
-          <svg id="logo" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <rect x="2" y="2" width="20" height="20" rx="5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-width="1.6" />
-            <path d="M7.5 8.5l4 3.5-4 3.5M13 15.5h3.5" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span id="wordmark">oxide</span>
-          <span id="domain-badge">oxide.build</span>
-          <span id="version-badge">v0.1</span>
-        </div>
-
-        <div id="toolbar">
-          <div id="example-select-wrap" title="Load an example program">
-            <select id="example-select" aria-label="Example program"></select>
-            <span id="example-select-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </span>
-          </div>
-          <button type="button" id="btn-run" title="Run main() (Ctrl/Cmd+Enter)">&#9654; Run</button>
-          <button type="button" id="btn-check" title="Type &amp; effect check">Check</button>
-          <button type="button" id="btn-test" title="Run top-level tests">Test</button>
-          <button type="button" id="btn-fmt" title="Format code (Ctrl/Cmd+Shift+F)">Format</button>
-        </div>
-
-        <div id="status-group">
-          <span id="wasm-status">loading wasm…</span>
-          <button type="button" id="btn-theme" title="Toggle light/dark theme" aria-label="Toggle theme"></button>
-          <a id="link-github" href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">GitHub</a>
-          <a id="link-docs" href="https://github.com/ryuzcorp/oxide/blob/main/DOCS.md" target="_blank" rel="noreferrer">Docs</a>
-        </div>
-      </header>
-
-      <main id="workspace">
-        <section id="upper-pane">
-          <div id="editor-pane">
-            <div id="editor-header">
-              <div id="editor-title">
-                <span id="editor-dot"></span>
-                <span>main.oxi</span>
-              </div>
-              <div id="editor-meta">
-                <kbd id="kbd-run">Ctrl+↵</kbd> run · <kbd id="kbd-fmt">Ctrl+⇧+F</kbd> format
-              </div>
-            </div>
-            <div id="editor-body">
-              <div id="editor-gutter" aria-hidden="true"></div>
-              <div id="editor-stage">
-                <pre id="highlight-layer" aria-hidden="true"><code id="highlight-code"></code></pre>
-                <textarea
-                  id="editor-input"
-                  spellcheck="false"
-                  autocapitalize="off"
-                  autocomplete="off"
-                  autocorrect="off"
-                  aria-label="Oxide source editor"
-                ></textarea>
-              </div>
-            </div>
-          </div>
-
-          <div id="splitter-v" role="separator" aria-orientation="vertical" tabindex="0"></div>
-
-          <div id="result-pane">
-            <div id="result-header">
-              <div id="result-tabs" role="tablist">
-                <button type="button" data-tab="output" role="tab" aria-selected="true">Output</button>
-                <button type="button" data-tab="diagnostics" role="tab" aria-selected="false">
-                  Diagnostics <span id="diag-count">0</span>
-                </button>
-                <button type="button" data-tab="js" role="tab" aria-selected="false">JS (ESM)</button>
-              </div>
-              <div id="result-actions">
-                <span id="run-timing"></span>
-                <button type="button" id="btn-copy-result" title="Copy current result">Copy</button>
-              </div>
-            </div>
-
-            <div id="result-body">
-              <div id="panel-output" role="tabpanel">
-                <pre id="output-view">Click Run (or press Ctrl/Cmd+Enter) to execute main.oxi in WebAssembly.</pre>
-              </div>
-              <div id="panel-diagnostics" role="tabpanel">
-                <div id="diag-list">No diagnostics yet.</div>
-              </div>
-              <div id="panel-js" role="tabpanel">
-                <pre id="js-view"><code id="js-code">ES module output appears here.</code></pre>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <div id="splitter-h" role="separator" aria-orientation="horizontal" tabindex="0"></div>
-
-        <section id="repl-pane">
-          <div id="repl-header">
-            <div id="repl-title">
-              <span id="repl-dot"></span>
-              <span>REPL</span>
-              <span id="ghostty-badge">ghostty-web</span>
-              <span id="repl-session-meta">0 defs · 0 lets</span>
-            </div>
-            <div id="repl-actions">
-              <button type="button" data-repl-cmd=":load" title="Load editor definitions into REPL">:load</button>
-              <button type="button" data-repl-cmd=":run" title="Run editor main() in terminal">:run</button>
-              <button type="button" data-repl-cmd=":defs" title="Show active REPL session">:defs</button>
-              <button type="button" data-repl-cmd=":reset" title="Reset REPL session">:reset</button>
-              <button type="button" data-repl-cmd=":clear" title="Clear terminal">:clear</button>
-            </div>
-          </div>
-          <div id="terminal-container"></div>
-        </section>
-      </main>
-    </div>
-
+    <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

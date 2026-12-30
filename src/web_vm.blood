@@ -59,6 +59,10 @@ pub struct DomEventObj {
     pub key: str,
     pub client_x: i64,
     pub client_y: i64,
+    pub ctrl_key: bool,
+    pub meta_key: bool,
+    pub shift_key: bool,
+    pub pointer_id: i64,
 }
 
 priv fn hex_digit(n: u8) -> u8 {
@@ -711,8 +715,12 @@ pub fn Vm.get_web_prop(mut vm: Vm, target: Value, prop: str) -> Value {
             if prop == "value" { return vm.alloc_str(ev.val) }
             if prop == "checked" { return .Bool(ev.checked) }
             if prop == "key" { return vm.alloc_str(ev.key) }
+            if prop == "ctrl_key" || prop == "ctrlKey" { return .Bool(ev.ctrl_key) }
+            if prop == "meta_key" || prop == "metaKey" { return .Bool(ev.meta_key) }
+            if prop == "shift_key" || prop == "shiftKey" { return .Bool(ev.shift_key) }
             if prop == "client_x" || prop == "clientX" { return .Int(ev.client_x) }
             if prop == "client_y" || prop == "clientY" { return .Int(ev.client_y) }
+            if prop == "pointer_id" || prop == "pointerId" { return .Int(ev.pointer_id) }
             .Nil
         },
         .Response(rid) => {
