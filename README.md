@@ -1,49 +1,247 @@
-# Oxide (`v0.1`)
+<div align="center">
 
-Explicit, unambiguous scripting language (`oxide.build`, `.ox`) implemented in **Blood** (`blood-lang.org`).
+# Oxide
 
-## Build & Test (Blood host)
+**An explicit, unambiguous scripting language built for humans and AI.**
+
+[Website](https://oxide.build) · [Get started](#get-started) · [Language Book](DOCS.md) · [Examples](#examples)
+
+</div>
+
+> [!WARNING]
+> **Oxide is early v0.1 and will change a lot, with no backward compatibility before 1.0.**
+> Built on the [Blood](https://github.com/anomalyco/blood) compiler toolchain (`0.0.25`).
+
+Oxide is a scripting language for servers, CLIs, and the browser. It runs on its own bytecode VM and transpiles to pure ES module JavaScript.
+
+- **Zero hidden control flow.** No `if`/`else` statements and no `for`/`while` loops. Every branch is an exhaustive `case` expression, and iteration uses tail-recursive functions and `|>` pipelines.
+- **Explicit effects and failures.** Functions declare every capability they use (`Console`, `Fs`, `Env`, `Location`, `Dom`, `Storage`, `Fetch`, `Web`) and every typed error in `needs` and `fails`.
+- **Easy to test.** `provide` swaps in deterministic mocks (`FakeEnv`, `BufferConsole`, `MemFs`, `FakeLocation`, `FakeStorage`, `FakeFetch`) for any lexical block.
+- **One concept of absence.** No `null` and no `undefined`. Absence is always `Option(a)` (`.Some(a)` / `.None`), and nullable TypeScript `.d.ts` types (`T | null | undefined`) map to `Option(T)` automatically.
+- **Local reasoning.** Immutable values, no implicit numeric coercions, no circular imports, and `where` refined types checked on literals and at runtime via `.check`.
+- **Diagnostics as an API.** `oxide check --json` outputs structured errors with exact source spans and concrete fix hints.
+- **Frontend ready.** JSX-like syntax compiles to typed component calls and HTML `VNode`s, with built-in Web APIs and ES module JavaScript output (no CommonJS).
+- **Works with npm and `.d.ts`.** Import typed npm packages, untyped `.js`/`.mjs` files, or CDN ES modules. Oxide parses real TypeScript declarations (including `lib.dom.d.ts` and `@types/web`) directly.
+
+## Get started
+
+Build Oxide with [Blood](https://github.com/anomalyco/blood) (`0.0.25`):
+
+```sh
+git clone https://github.com/ryuzcorp/oxide.git && cd oxide
+blood build oxide.main -o bin/oxide --opt 2
+
+./bin/oxide run examples/hello.ox
+./bin/oxide test examples
+./bin/oxide build examples/frontend.ox --target browser -o dist/frontend.js
+```
+
+To run the compiler's own Blood test suite:
 
 ```sh
 blood check
 blood test
-blood build oxide.main -o bin/oxide --opt 2
 ```
 
-## CLI Usage
+| Requirement | Needed for |
+| --- | --- |
+| Blood `0.0.25` | Building `bin/oxide` and running `blood test` |
+| Node.js (optional) | Running transpiled ES module `.js` files outside a browser |
+| `node_modules/@types/web` or `typescript` (optional) | Auto-discovered ambient Web `.d.ts` types |
+
+## Examples
+
+### Replace a capability in a test
+
+`provide` swaps in `FakeEnv` and `BufferConsole` for this test, with no real environment or stdout touched.
+
+```gleam
+pub fn resolve_port() -> Port
+  needs { Env }
+  fails { ParseError }
+{
+  case Env.get("PORT") {
+    .None -> 8080
+    .Some(raw) -> parse_port(raw)?
+  }
+}
+
+test "resolve_port parses valid PORT env var" {
+  let port = provide { Env: FakeEnv.single("PORT", "3000") } {
+    resolve_port()?
+  }
+  assert port == 3000
+}
+```
+
+### Refined types and typed failures
+
+`where` checks literal values at compile time; `.check` validates untrusted input at runtime. `try` captures a fallible call into `.Ok` / `.Err`.
+
+```gleam
+pub type Port = Int where self >= 1 && self <= 65535
+
+pub fn parse_port(raw: String) -> Port
+  fails { ParseError }
+{
+  case int.parse(raw) {
+    .None -> fail .ParseError("not an integer: ${raw}")
+    .Some(n) -> case Port.check(n) {
+      .None -> fail .ParseError("port out of range: ${n}")
+      .Some(port) -> port
+    }
+  }
+}
+
+test "resolve_port fails on out-of-range PORT" {
+  let res = provide { Env: FakeEnv.single("PORT", "70000") } {
+    try resolve_port()
+  }
+  let assert .Err(.ParseError(_)) = res
+}
+```
+
+### Exhaustive `case` and 100k tail recursion
+
+Both the Blood VM (`OP_TAIL_CALL`) and the ES module JS transpiler (`__tco: while (true)`) run tail-recursive functions in constant stack space.
+
+```gleam
+pub fn classify(status: Int) -> String {
+  case status {
+    200 -> "ok"
+    code if code >= 400 && code < 500 -> "client error: ${code}"
+    code if code >= 500 -> "server error: ${code}"
+    _ -> "other"
+  }
+}
+
+pub fn make_countdown(n: Int, acc: List(Int)) -> List(Int) {
+  case n {
+    0 -> acc
+    k -> make_countdown(k - 1, [k, ..acc])
+  }
+}
+
+pub fn sum_tail(xs: List(Int), acc: Int) -> Int {
+  case xs {
+    [] -> acc
+    [first, ..rest] -> sum_tail(rest, acc + first)
+  }
+}
+
+// 5000050000 on both VM and Node.js
+let total = make_countdown(100_000, []) |> sum_tail(0)
+```
+
+### JSX components and Web APIs
+
+Lowercase tags call typed Oxide functions with props matched by name; omitted `Option` props default to `.None`. Intrinsic HTML tags render identically on the server (`html.render_to_string`) and in the browser (`Dom.mount`).
+
+```gleam
+pub fn badge(label: String, count: Int, tone: Option(String)) -> VNode {
+  let cls = case tone {
+    .Some(t) -> "badge badge-${t}"
+    .None -> "badge"
+  }
+  <span class={cls}>{"${label}: ${count}"}</span>
+}
+
+pub fn app_view() -> VNode
+  needs { Location, Storage }
+{
+  let path = location.pathname()
+  let theme = option.unwrap_or(local_storage.get("theme"), "light")
+  <section class="card">
+    <h2>{"Oxide (${theme}) — ${path}"}</h2>
+    <badge count={42} label="Components" />
+    <badge label="Warnings" count={0} tone={.Some("ok")} />
+  </section>
+}
+```
+
+### Call npm packages with real `.d.ts` types
+
+Oxide resolves `node_modules` packages (via `package.json` `"types"`/`"typings"` or `@types/<pkg>`), local `.js`/`.mjs` files, and CDN ES module URLs. `snake_case` maps to JS `camelCase` automatically, and nullable returns become `Option(T)`.
+
+```gleam
+import "greeter" as greeter
+import "tiny-js" as tiny
+import "./helper.js" as helper
+
+pub fn main() -> Nil needs { Console } {
+  let g = greeter.format_greeting("oxide", True)
+  let d = greeter("world")
+  let tag = option.unwrap_or(greeter.find_tag("ok"), "none")
+  let c = greeter.Counter.new(10)
+  let n = c.inc(5)
+  Console.print("${greeter.version}|${g}|${d}|${tag}|${n}|${tiny.shout("js")}|${helper.add_one(41)}")
+}
+```
+
+Transpile and run:
 
 ```sh
-./bin/oxide run examples/hello.ox
-./bin/oxide run examples/ports.ox
-PORT=9090 ./bin/oxide run examples/ports.ox
-./bin/oxide build examples/frontend.ox --target browser -o dist/frontend.js
-./bin/oxide js examples/hello.ox -o dist/hello.js
-./bin/oxide build examples/modules/app.ox --lib -o dist/modules
-./bin/oxide check examples
-./bin/oxide check --json examples
-./bin/oxide fmt examples
-./bin/oxide test examples
+./bin/oxide build app.ox --target web -o app.js
+node app.js
+# 1.2.3|HELLO OXIDE|yo world|TAG-OK|15|js!|42
 ```
 
-## JavaScript / Browser Target, JSX & npm `.d.ts` Interop
+### Machine-readable diagnostics
 
-- **ES Modules only:** `oxide build` / `oxide js` (`--target js|javascript|browser|web|esm`, `--lib`, `--stdout`) emits pure ES module JavaScript (`import` / `export`, never CommonJS `require` / `module.exports`). Self-tail-recursive functions compile to `__tco: while (true) { continue __tco; }`.
-- **JSX syntax:** Supports component calls (`<badge label="Stars" count={42} />`, `<ui.button />`), default `Option` props, children & `{..spread}` children, fragments (`<>...</>`), and intrinsic HTML/SVG elements with `class`, `class_name`/`className`, hyphenated attributes (`data-*`, `aria-*`), and `on_click` / `on-click` / `onClick` handlers.
-- **Web API typings & `.d.ts`:** Includes built-in `URL`, `URLSearchParams`, `Location`, `Dom`, `Storage`, `History`, `Navigator`, `Window`, `Fetch`, `Event`, `Response`, `VNode` / `html`, `json`, and `uri` with deterministic `Fake*` mocks for `oxide test`. When `node_modules/@types/web` or `node_modules/typescript/lib/lib.dom.d.ts` is present, Oxide automatically parses ambient Web `.d.ts` declarations (interfaces, inheritance, static constructors, nullable `T | null | undefined` mapped to `Option(T)`).
-- **npm & JS module calls:** Import typed npm packages (`import "pkg" as pkg`), DefinitelyTyped `@types/<pkg>`, untyped npm packages, local `.js`/`.mjs` files (`import "./helper.js" as helper`), `node:*`, or browser CDN ESM URLs. Oxide supports named/default exports, class constructors (`pkg.Counter.new(...)`), `snake_case` <-> `camelCase` binding resolution, and runtime `Option`/`List` boundary conversion.
+```sh
+./bin/oxide check --json app.ox
+```
 
-## Architecture
+```json
+[
+  {
+    "code": "E0402",
+    "severity": "error",
+    "message": "Function 'save_cfg' uses effect 'Fs' not declared in its 'needs' clause",
+    "file": "app.ox",
+    "line": 12,
+    "col": 3,
+    "span": [210, 234],
+    "hint": "Add 'needs { Fs }' to the signature of 'save_cfg' or wrap the call in 'provide { Fs: ... }'"
+  }
+]
+```
 
-- `src/diag.blood` — `Span`, `SourceMap`, human & machine-readable (`--json`) diagnostics
-- `src/ast.blood` — Oxide AST with per-node source spans, dense expression IDs, JSX nodes, and npm/JS string imports
-- `src/lexer.blood` — UTF-8 lexer with `snake_case`/`PascalCase` checks, `${expr}` interpolation, and multiline `"""..."""` indent stripping
-- `src/parser.blood` — Recursive-descent declarations/patterns + Pratt expression/pipeline parser + JSX + `import "spec" [as alias]`
-- `src/dts.blood` & `src/dts_check.blood` — TypeScript `.d.ts` parser, `node_modules` / local `.js` / `@types/web` / `lib.dom.d.ts` resolver, interface hierarchy subtyping, and `Option(T)` nullable lowering
-- `src/loader.blood` — Multi-file module loader with topological ordering, circular import detection (`E0201`), and npm/JS/`.d.ts` discovery
-- `src/types.blood` & `src/check.blood` — Hindley-Milner local inference, strict `needs`/`fails` subset checking, effect polymorphism (`needs e fails err`), Maranget `case` exhaustiveness & irrefutable `let` checking, compile-time + `.check` `where` refinements, JSX prop checking, and `.d.ts`/npm type checking
-- `src/codegen.blood` — Stack-based bytecode compiler with guaranteed `OP_TAIL_CALL` emission
-- `src/jsgen.blood` — ES module JavaScript/browser transpiler with `__tco` loops, VNode/DOM runtime, and npm/`.d.ts` interop helpers (`__ox.npmCall`, `__ox.npmNew`, `__ox.dtsStatic`, `__ox.dtsMethod`, `toJs`/`fromJs`)
-- `src/vm.blood` & `src/web_vm.blood` — Stack bytecode VM with `Copy` arena values, O(1) persistent lists, native Blood host handlers (`Console`, `Fs`, `Clock`, `Env`, `Http`, `Fetch`), VNode HTML SSR, pure `URL`/`URLSearchParams`/`json`/`uri`, and deterministic test mocks
-- `src/fmt.blood` — Single-style canonical `.ox` formatter with comment preservation and JSX support
-- `src/main.blood` — `oxide` CLI (`run`, `build`/`js`, `check [--json]`, `fmt`, `test`)
-- `src/oxide_tests.blood` — Blood unit & integration test suite (18/18 tests covering TCO, effects, refinements, JSX, Web APIs, `.d.ts`, real `lib.dom.d.ts`, npm modules, and ES module output)
+### Two targets, one language
+
+| Target | Command | Good for |
+| --- | --- | --- |
+| Blood Bytecode VM | `oxide run <file.ox>` | Scripts, CLIs, deterministic `oxide test`, SSR checks |
+| ES Module JavaScript | `oxide build <path> --target js\|browser\|web\|esm` | Browsers (`<script type="module">`), Node.js, npm interop |
+
+### Tools
+
+The `oxide` CLI handles everything in one binary:
+
+| Command | What it does |
+| --- | --- |
+| `oxide run <file.ox> [args...]` | Compile to bytecode and execute `main()` |
+| `oxide build <path> [-o <out>] [--target js\|browser\|web\|esm] [--lib] [--stdout]` | Transpile `.ox` to ES module `.js` (alias: `oxide js`) |
+| `oxide check [--json] <path>` | Type, effect, exhaustiveness, refinement, and `.d.ts` checks |
+| `oxide fmt [--check] <path>` | Format `.ox` files into the single canonical 2-space style |
+| `oxide test <path>` | Run top-level `test "..." { ... }` blocks |
+
+See the full **[Oxide Language Book (`DOCS.md`)](DOCS.md)** for the standard library, all effects and mocks, error codes (`E0100`–`E0501`), and the formal EBNF grammar.
+
+## Repository
+
+| Path | Contents |
+| --- | --- |
+| [`DOCS.md`](DOCS.md) | Complete single-file language book and reference |
+| [`examples/`](examples/) | Runnable `.ox` programs (`hello.ox`, `ports.ox`, `frontend.ox`, `modules/`) |
+| [`src/lexer.blood`](src/lexer.blood), [`src/parser.blood`](src/parser.blood), [`src/ast.blood`](src/ast.blood) | Lexer, parser, JSX, string imports, and spanned AST |
+| [`src/dts.blood`](src/dts.blood), [`src/dts_check.blood`](src/dts_check.blood) | TypeScript `.d.ts` parser, `node_modules` / `lib.dom.d.ts` resolver, and subtyping |
+| [`src/loader.blood`](src/loader.blood), [`src/types.blood`](src/types.blood), [`src/check.blood`](src/check.blood) | Module loader, HM inference, `needs`/`fails`, exhaustiveness, refinements |
+| [`src/codegen.blood`](src/codegen.blood), [`src/vm.blood`](src/vm.blood), [`src/web_vm.blood`](src/web_vm.blood) | Bytecode compiler (`OP_TAIL_CALL`), VM, Web SSR, and `Fake*` mocks |
+| [`src/jsgen.blood`](src/jsgen.blood) | ES module JS/browser transpiler (`__tco` loops, DOM runtime, npm/`.d.ts` bridge) |
+| [`src/fmt.blood`](src/fmt.blood), [`src/diag.blood`](src/diag.blood), [`src/main.blood`](src/main.blood) | Canonical formatter, JSON/human diagnostics, and CLI |
+| [`src/oxide_tests.blood`](src/oxide_tests.blood) | Blood unit and integration test suite |
+
+## Issues
+
+Bug reports and ideas are welcome in [issues](https://github.com/ryuzcorp/oxide/issues).
