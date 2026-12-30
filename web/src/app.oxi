@@ -7,7 +7,6 @@ import "./host.js" as host
 import editor_core
 import highlight
 import "coatx/alert" as cx_alert
-import "coatx/kbd" as cx_kbd
 import "coatx/native-select" as cx_sel
 import "coatx/resizable" as cx_res
 
@@ -355,10 +354,7 @@ fn render_output_panel(ov: OutputView) -> View {
           }}
         </>
       }
-      <>
-        <span class={host.cls("status_ok")}>{"● exit 0\n"}</span>
-        {body}
-      </>
+      <>{body}</>
     }
     .OutFail(kind, msg, stdout, stderr) -> <>
       <span class={host.cls("status_err")}>{"● cause[${kind}]\n"}</span>
@@ -524,7 +520,7 @@ pub fn load_theme() -> String
 pub fn initial_model(theme_mode: String) -> AppModel {
   let code = host.default_code()
   host.set_code_ref(code)
-  .AppModel(theme_mode, "hello", code, "output", "loading wasm…", False, .OutIdle("Loading oxide.wasm…"), [], "", "[]", "", "", "0 defs · 0 lets", "loading", False, .CursorPos(1, 1))
+  .AppModel(theme_mode, "hello", code, "output", "Loading…", False, .OutIdle("Loading runtime…"), [], "", "[]", "", "", "", "loading", False, .CursorPos(1, 1))
 }
 
 pub fn update(m: AppModel, msg: Msg) -> AppModel
@@ -720,26 +716,31 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
   }
   let ex_count = float.round(host.example_count())
   let diag_content = case diag_count == 0 {
-    True -> <div class={host.cls("diag_ok")}>
-      <div class={cx_alert.alert_title()}>{"No errors"}</div>
-      <div class={cx_alert.alert_description()}>{"Types, effects, exhaustiveness, and refinements verified."}</div>
-    </div>
+    True -> empty_panel("No errors", "Types, effects, exhaustiveness, and refinements verified.")
     False -> <>{..build_diag_cards(diags, [])}</>
   }
   let js_view_node = case js_src == "" && diag_count > 0 {
     True -> <span class={host.cls("err_text")}>{"Cannot emit JS — fix ${diag_count} diagnostic(s) first."}</span>
     False -> case js_src == "" {
-      True -> empty_panel("ES Module Output", "Switch to JS (ESM) once oxide.wasm is ready to preview transpiled output.")
+      True -> empty_panel("ES Module Output", "Select this tab to preview transpiled JavaScript.")
       False -> ui.raw(highlight.js_html(js_src, host.tok_cls))
     }
   }
+  let status_pill = case wasm_state {
+    "ok" -> ui.none()
+    _ -> <span class={wasm_badge_cls}>{wasm_label}</span>
+  }
+  let repl_meta = case session_meta == "" {
+    True -> ui.none()
+    False -> <span class={host.cls("pane_meta_desktop")}>{session_meta}</span>
+  }
   <div key="app-shell" class={host.app_class(theme_mode)} style={host.app_style(theme_mode)}>
     <header class={host.cls("topbar")}>
-      <div class={host.cls("brand")}>
-        {logo_icon()}
-        <span class={host.cls("wordmark")}>{"oxide"}</span>
-        <span class={host.cls("version")}>{"v0.1"}</span>
-        <div class={host.cls("sep_v")} role="separator"></div>
+      <div class={host.cls("nav_group")}>
+        <a class={host.cls("brand")} href="./">
+          {logo_icon()}
+          <span class={host.cls("wordmark")}>{"oxide"}</span>
+        </a>
         <nav class={host.cls("nav_root")} aria-label="Primary">
           <ul class={host.cls("nav_list")}>
             <li class={host.cls("nav_item")}>
@@ -761,23 +762,24 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
           }}>{..build_options(0, ex_count, [])}</select>
           <span class={cx_sel.native_select_icon()} aria-hidden="true">{chevron_icon()}</span>
         </div>
-        <div class={host.cls("btn_group")} role="group" aria-label="Actions">
-          <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
-            send(.RunCode)
-          }}>{"▶ Run"}</button>
-          <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Type & effect check" on_click={fn(_ev: Event) -> Nil {
+        <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
+          send(.RunCode)
+        }}>{"Run"}</button>
+        <div class={host.cls("sep_v")} role="separator"></div>
+        <div class={host.cls("toolbar_actions")} role="group" aria-label="Tools">
+          <button type="button" class={host.cls("btn_quiet")} disabled={is_disabled} title="Type & effect check" on_click={fn(_ev: Event) -> Nil {
             send(.CheckCode)
           }}>{"Check"}</button>
-          <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Run top-level tests" on_click={fn(_ev: Event) -> Nil {
+          <button type="button" class={host.cls("btn_quiet")} disabled={is_disabled} title="Run top-level tests" on_click={fn(_ev: Event) -> Nil {
             send(.TestCode)
           }}>{"Test"}</button>
-          <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Format code (Ctrl/Cmd+Shift+F)" on_click={fn(_ev: Event) -> Nil {
+          <button type="button" class={host.cls("btn_quiet")} disabled={is_disabled} title="Format code (Ctrl/Cmd+Shift+F)" on_click={fn(_ev: Event) -> Nil {
             send(.FormatCode)
           }}>{"Format"}</button>
         </div>
       </div>
       <div class={host.cls("status_group")}>
-        <span class={wasm_badge_cls}>{wasm_label}</span>
+        {status_pill}
         <button type="button" class={host.cls("btn_theme")} title={theme_title} aria-label="Toggle theme" on_click={fn(_ev: Event) -> Nil {
           send(.ToggleTheme)
         }}>{theme_icon(theme_mode)}</button>
@@ -786,21 +788,13 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
     <main id="workspace" class={host.cls("workspace")}>
       <section id="upper-pane" class={host.cls("upper_pane")} style={host.upper_flex_style()}>
         <div id="editor-pane" class={host.cls("editor_pane")} style={host.editor_flex_style()}>
-          <div class={host.cls("pane_header")}>
+          <div class={host.cls("pane_header")} title="Ctrl/Cmd+Enter to run · Ctrl/Cmd+/ to comment · Ctrl/Cmd+D to duplicate · Ctrl/Cmd+Shift+F to format">
             <div class={host.cls("pane_title")}>
               <span class={host.cls("dot_oxide")}></span>
               <span>{"main.oxi"}</span>
-              <span class={host.cls("badge_secondary")}>{"shedit"}</span>
             </div>
             <div class={host.cls("pane_meta_desktop")}>
               <span id="cursor-pos">{"Ln ${cur_line}, Col ${cur_col}"}</span>
-              <div class={host.cls("sep_v")} role="separator"></div>
-              <kbd class={cx_kbd.kbd()}>{"Ctrl+/"}</kbd>
-              {" comment · "}
-              <kbd class={cx_kbd.kbd()}>{"Ctrl+D"}</kbd>
-              {" dup · "}
-              <kbd class={cx_kbd.kbd()}>{"Ctrl+↵"}</kbd>
-              {" run"}
             </div>
           </div>
           <div class={host.cls("editor_body")}>
@@ -844,7 +838,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
               </button>
               <button type="button" class={js_tab_cls} role="tab" aria-selected={tab == "js"} on_click={fn(_ev: Event) -> Nil {
                 send(.SetTab("js"))
-              }}>{"JS (ESM)"}</button>
+              }}>{"JS"}</button>
             </div>
             <div class={host.cls("pane_actions")}>
               <span class={host.cls("pane_meta")}>{timing}</span>
@@ -886,24 +880,16 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
           <div class={host.cls("pane_title")}>
             <span class={host.cls("dot_green")}></span>
             <span>{"REPL"}</span>
-            <span class={host.cls("badge_secondary")}>{"ghostty-web"}</span>
-            <div class={host.cls("sep_v")} role="separator"></div>
-            <span class={host.cls("pane_meta_desktop")}>{session_meta}</span>
+            {repl_meta}
           </div>
-          <div class={host.cls("btn_group")} role="group" aria-label="REPL commands">
-            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+          <div class={host.cls("pane_actions")} role="group" aria-label="REPL commands">
+            <button type="button" class={host.cls("btn_mini")} title="Load editor code into REPL" on_click={fn(_ev: Event) -> Nil {
               send(.ReplCmd(":load"))
             }}>{":load"}</button>
-            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+            <button type="button" class={host.cls("btn_mini")} title="Run main()" on_click={fn(_ev: Event) -> Nil {
               send(.ReplCmd(":run"))
             }}>{":run"}</button>
-            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
-              send(.ReplCmd(":defs"))
-            }}>{":defs"}</button>
-            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
-              send(.ReplCmd(":reset"))
-            }}>{":reset"}</button>
-            <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
+            <button type="button" class={host.cls("btn_mini")} title="Clear terminal" on_click={fn(_ev: Event) -> Nil {
               send(.ReplCmd(":clear"))
             }}>{":clear"}</button>
           </div>
