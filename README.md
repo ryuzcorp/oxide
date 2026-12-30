@@ -35,6 +35,8 @@ blood build oxide.main -o bin/oxide --opt 2
 ./bin/oxide run examples/hello.ox
 ./bin/oxide test examples
 ./bin/oxide build examples/frontend.ox --target browser -o dist/frontend.js
+./bin/oxide build examples/native_blood.ox --target native -o dist/native_blood
+./bin/oxide build examples/native_blood.ox --target blood -o dist/native_blood.blood
 ```
 
 To run the compiler's own Blood test suite:
@@ -248,12 +250,13 @@ node app.js
 ]
 ```
 
-### Two targets, one language
+### Three targets, one language
 
 | Target | Command | Good for |
 | --- | --- | --- |
-| Blood Bytecode VM | `oxide run <file.ox>` | Scripts, CLIs, deterministic `oxide test`, SSR checks |
-| ES Module JavaScript | `oxide build <path> --target js\|browser\|web\|esm` | Browsers (`<script type="module">`), Node.js, npm interop |
+| Blood Bytecode VM | `oxide run <file.ox>` | Instant scripting, CLIs, deterministic `oxide test`, SSR checks |
+| ES Module JavaScript | `oxide build <path> --target js\|browser\|web\|esm` | Browsers (`<script type="module">`), Node.js, npm/`.d.ts` interop |
+| Native Blood / Binary | `oxide build <path> --target blood\|native` | Standalone native executables, 100k `loop` TCO, direct `import "blood:..."` calls |
 
 ### Tools
 
@@ -279,7 +282,7 @@ See the full **[Oxide Language Book (`DOCS.md`)](DOCS.md)** for the standard lib
 | [`src/dts.blood`](src/dts.blood), [`src/dts_check.blood`](src/dts_check.blood) | TypeScript `.d.ts` parser, `node_modules` / `lib.dom.d.ts` resolver, and subtyping |
 | [`src/loader.blood`](src/loader.blood), [`src/types.blood`](src/types.blood), [`src/check.blood`](src/check.blood) | Module loader, HM inference, `needs`/`fails`, exhaustiveness, refinements |
 | [`src/codegen.blood`](src/codegen.blood), [`src/vm.blood`](src/vm.blood), [`src/web_vm.blood`](src/web_vm.blood) | Bytecode compiler (`OP_TAIL_CALL`), VM, Web SSR, and `Fake*` mocks |
-| [`src/jsgen.blood`](src/jsgen.blood) | ES module JS/browser transpiler (`__tco` loops, DOM runtime, npm/`.d.ts` bridge) |
+| [`src/bloodgen.blood`](src/bloodgen.blood), [`src/jsgen.blood`](src/jsgen.blood) | Native Blood (`--target blood`/`native`) and ES module JS transpilers |
 | [`src/fmt.blood`](src/fmt.blood), [`src/diag.blood`](src/diag.blood), [`src/main.blood`](src/main.blood) | Canonical formatter, JSON/human diagnostics, and CLI |
 | [`src/oxide_tests.blood`](src/oxide_tests.blood) | Blood unit and integration test suite |
 

@@ -1,6 +1,6 @@
 # Oxide (`v0.1`) — Compact Reference for Coding Agents
 
-> Explicit, unambiguous scripting language (`.ox`) built in Blood. Dual targets: Blood bytecode VM (`oxide run`) and pure ES module JavaScript (`oxide build --target js|browser|web|esm`). Full book: `DOCS.md`.
+> Explicit, unambiguous scripting language (`.ox`) built in Blood. Three targets: Blood bytecode VM (`oxide run`), ES module JavaScript (`oxide build --target js|browser|web|esm`), and native Blood source/executables (`oxide build --target blood|native` with `import "blood:std.path" as path`). Full book: `DOCS.md`.
 
 ## Hard Rules
 - **No** `if`/`else` statements, `for`, `while`, `mut`, `move`, `return`, `null`, `undefined`, or semicolons.

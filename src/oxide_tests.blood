@@ -827,3 +827,32 @@ pub fn main() -> Nil needs { Console } {
         assert stdout[6] == "10,50,100"
     }
 }
+
+test "native Blood transpiler emits idiomatic Blood with loop TCO and direct blood: calls" {
+    let src = r#"
+import "blood:std.path" as path
+pub type Greeting {
+  Formal(String)
+  Casual(String)
+}
+pub fn sum_tail(n: Int, acc: Int) -> Int {
+  case n {
+    0 -> acc
+    k -> sum_tail(k - 1, acc + k)
+  }
+}
+pub fn main() -> Nil needs { Console } {
+  let p = path.join("a", "b.ox")
+  Console.print("${p}:${sum_tail(100_000, 0)}")
+}
+"#
+    let loaded = load_single_source("native.ox", src)
+    let checked = check_program(move loaded)
+    assert checked.diagnostics.len() == 0
+    let blood_code = transpile_program_blood(checked)
+    assert blood_code.contains("enum Greeting {")
+    assert blood_code.contains("loop (n: i64 = __in_n, acc: i64 = __in_acc)")
+    assert blood_code.contains("continue(")
+    assert blood_code.contains("std.path.join(")
+    assert blood_code.contains("provide { std.sys.Host }")
+}

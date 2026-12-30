@@ -203,6 +203,21 @@ priv fn load_file_dfs(
                     .Some(a) => a.clone(),
                     .None => default_alias_for_npm_spec(spec),
                 }
+                if spec.starts_with("blood:") {
+                    if !st.dts.npm_modules.contains(spec) {
+                        st.dts.npm_modules.insert(spec.clone(), DtsNpmModule.untyped(spec))
+                    }
+                    resolved_imports.push(ResolvedImport {
+                        alias,
+                        target_mod_idx: .None,
+                        builtin_mod: .None,
+                        npm_spec: .Some(spec.clone()),
+                        resolved_js_path: .None,
+                        is_ambient_dts: false,
+                        span: imp_sp,
+                    })
+                    continue
+                }
                 if resolve_npm_dts_path(importer_dir, spec) is .Some((dts_path, is_ambient)) {
                     if is_ambient {
                         let dummy = DtsNpmModule.empty(spec, dts_path.clone(), true)
@@ -385,6 +400,25 @@ pub fn load_single_source_with_dts(file_name: str, src: str, dts_src: str) -> Lo
     for i in 0..parsed.module.items.len() {
         if parsed.module.items[i] is .Import(imp) {
             if imp.package_spec is .Some(spec) {
+                if spec.starts_with("blood:") {
+                    let alias = match imp.alias {
+                        .Some(a) => a.clone(),
+                        .None => default_alias_for_npm_spec(spec),
+                    }
+                    if !dts.npm_modules.contains(spec) {
+                        dts.npm_modules.insert(spec.clone(), DtsNpmModule.untyped(spec))
+                    }
+                    resolved_imports.push(ResolvedImport {
+                        alias,
+                        target_mod_idx: .None,
+                        builtin_mod: .None,
+                        npm_spec: .Some(spec.clone()),
+                        resolved_js_path: .None,
+                        is_ambient_dts: false,
+                        span: imp.span,
+                    })
+                    continue
+                }
                 diags.push(make_error(
                     sm,
                     "E0202",

@@ -12,7 +12,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     )
     print_out("Usage:\n")
     print_out("  oxide run <file.ox> [args...]                  Compile to bytecode and execute main()\n")
-    print_out("  oxide build <path> [-o <out>] [--target js]    Transpile .ox to browser/Node ES module .js\n")
+    print_out("  oxide build <path> [-o <out>] [--target <t>]   Transpile/build: js|browser|web|esm|blood|native\n")
     print_out("  oxide js <path> [-o <out>] [--stdout] [--lib]  Transpile .ox to browser/Node ES module .js\n")
     print_out("  oxide check [--json] <path>                    Type, effect, exhaustiveness, and refinement check\n")
     print_out("  oxide fmt [--check] <path>                     Format .ox files into canonical style\n")
@@ -358,10 +358,105 @@ priv fn cmd_test(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.C
     if failed > 0 { 1 } else { 0 }
 }
 
-priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn cmd_build_blood(paths: [str], out_opt: Option<str>, to_stdout: bool, compile_native: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    if paths.len() != 1 {
+        std.sys.Stdio.eprintln("oxide build --target blood/native: pass exactly one entry .ox file")
+        return 1
+    }
+    let entry = paths[0].clone()
+    let loaded = load_program_from_disk(entry)
+    let checked = check_program(move loaded)
+    if checked.diagnostics.len() > 0 {
+        std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
+        return 1
+    }
+    let blood_src = transpile_program_blood(checked)
+    if to_stdout && !compile_native {
+        print_out(blood_src)
+        return 0
+    }
+    if !compile_native {
+        let out_path = match out_opt {
+            .Some(o) => o,
+            .None => if entry.ends_with(".ox") {
+                let stem: view str = entry[0..entry.len() - 3]
+                "${stem.to_owned()}.blood"
+            } else {
+                "${entry}.blood"
+            },
+        }
+        let pdir_opt: Option<str> = try { .Some(std.path.parent(out_path)?) } catch { _ => .None }
+        if pdir_opt is .Some(pdir) {
+            if !pdir.is_empty() && pdir != "." {
+                let _ = try { std.sys.Fs.make_dir_all(pdir)? } catch { _ => {} }
+            }
+        }
+        let ok = try {
+            std.sys.write_text(out_path, blood_src)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("oxide build: failed to write '${out_path}': ${kind}")
+                false
+            },
+        }
+        if !ok { return 1 }
+        print_out("  wrote ${out_path}\nok: transpiled to native Blood source\n")
+        return 0
+    }
+
+    // `--target native`: materialize a temporary Blood package and invoke `blood build`
+    let out_bin = match out_opt {
+        .Some(o) => o,
+        .None => if entry.ends_with(".ox") {
+            let stem: view str = entry[0..entry.len() - 3]
+            stem.to_owned()
+        } else {
+            "${entry}.bin"
+        },
+    }
+    let stage_dir = "${out_bin}.oxide_blood_tmp"
+    let stage_src = std.path.join(stage_dir, "src")
+    let _ = try { std.sys.Fs.make_dir_all(stage_src)? } catch { _ => {} }
+    let pkg_toml = "Package {\n    name: \"oxide_out\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"oxide_out.main\"\n    toolchain: \"0.0.25\"\n}\n"
+    let _ = try { std.sys.write_text(std.path.join(stage_dir, "package.blood"), pkg_toml)? } catch { _ => {} }
+    let _ = try { std.sys.write_text(std.path.join(stage_src, "main.blood"), blood_src)? } catch { _ => {} }
+    let abs_out = std.path.normalize(out_bin)
+    let out_expr = if abs_out.starts_with("/") {
+        "'${abs_out}'"
+    } else {
+        "\"$$ORIG_PWD/${abs_out}\""
+    }
+    let sh_cmd = "ORIG_PWD=$$(pwd) && cd '${stage_dir}' && blood build oxide_out.main -o ${out_expr} --opt 2 && cd \"$$ORIG_PWD\" && rm -rf '${stage_dir}'"
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, sh_cmd)
+    let res = try {
+        let out = std.sys.Process.run_status(cmd)?
+        match out.status {
+            .Code { code } if code == 0 => {
+                print_out("  built ${out_bin}\nok: compiled native binary via Blood\n")
+                0u8
+            },
+            _ => {
+                std.sys.Stdio.eprintln("oxide build --target native failed:\n${out.stderr}${out.stdout}")
+                1u8
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("oxide build --target native: failed to run 'blood': ${kind}")
+            1u8
+        },
+    }
+    res
+}
+
+priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let out_opt: Option<str> = .None
     let to_stdout = false
     let is_lib = false
+    let target_mode = "js"
     let paths: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
@@ -381,11 +476,22 @@ priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
                 return 1
             }
             let tgt = args[i + 1]
-            if tgt != "js" && tgt != "javascript" && tgt != "browser" && tgt != "web" && tgt != "esm" {
-                std.sys.Stdio.eprintln("oxide build: unsupported target '${tgt}' (supported: 'js', 'browser', 'web', 'esm')")
+            if tgt != "js" && tgt != "javascript" && tgt != "browser" && tgt != "web" && tgt != "esm" && tgt != "blood" && tgt != "native" {
+                std.sys.Stdio.eprintln("oxide build: unsupported target '${tgt}' (supported: 'js', 'browser', 'web', 'esm', 'blood', 'native')")
                 return 1
             }
+            target_mode = tgt.clone()
             i = i + 2
+            continue
+        }
+        if a == "--blood" {
+            target_mode = "blood"
+            i = i + 1
+            continue
+        }
+        if a == "--native" {
+            target_mode = "native"
+            i = i + 1
             continue
         }
         if a == "--js" || a == "--esm" || a == "--browser" || a == "--web" {
@@ -411,6 +517,13 @@ priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         return 1
     }
 
+    if target_mode == "blood" {
+        return cmd_build_blood(paths, out_opt, to_stdout, false)
+    }
+    if target_mode == "native" {
+        return cmd_build_blood(paths, out_opt, to_stdout, true)
+    }
+
     let entry_files: Vec<str> = []
     for pi in 0..paths.len() {
         match collect_ox_files(paths[pi]) {
@@ -432,6 +545,25 @@ priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         if checked.diagnostics.len() > 0 {
             std.sys.Stdio.eprintln(format_diagnostics_human(checked.diagnostics, checked.sm))
             return 1
+        }
+        // Reject `import "blood:..."` on JS target with a clear hint
+        for mi_chk in 0..checked.modules.len() {
+            let m_chk = checked.modules[mi_chk]
+            for ri_chk in 0..m_chk.resolved_imports.len() {
+                if m_chk.resolved_imports[ri_chk].npm_spec is .Some(spec) {
+                    if spec.starts_with("blood:") {
+                        let d = make_error(
+                            checked.sm,
+                            "E0202",
+                            m_chk.resolved_imports[ri_chk].span,
+                            "Native Blood import '${spec}' is not supported on the JavaScript target",
+                            "Compile with 'oxide build --target blood' or 'oxide build --target native'",
+                        )
+                        std.sys.Stdio.eprintln(format_diagnostics_human([move d], checked.sm))
+                        return 1
+                    }
+                }
+            }
         }
         let autorun = !is_lib && entry_files.len() == 1
         let js_mods = transpile_program_js(checked, out_opt.clone(), autorun)

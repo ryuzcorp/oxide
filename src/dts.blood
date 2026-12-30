@@ -134,6 +134,19 @@ pub fn camel_to_snake(s: str) -> str {
 }
 
 pub fn default_alias_for_npm_spec(spec: str) -> str {
+    if spec.starts_with("blood:") {
+        let rest: view str = spec[6..spec.len()]
+        let r = rest.to_owned()
+        let parts = r.split(".")
+        if parts.len() > 0 {
+            let last = parts[parts.len() - 1]
+            let slash_parts = last.split("/")
+            if slash_parts.len() > 0 {
+                return camel_to_snake(slash_parts[slash_parts.len() - 1])
+            }
+            return camel_to_snake(last)
+        }
+    }
     // e.g. "@scope/my-pkg" -> "my_pkg", "typescript/lib/lib.dom.d.ts" -> "lib_dom"
     let parts = spec.split("/")
     let last = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { spec.clone() }

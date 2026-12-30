@@ -882,7 +882,7 @@ Effect-inspired modules for secret safety, unit-safe time, deterministic retries
 | Command | Behavior |
 | --- | --- |
 | `oxide run <file.ox> [args...]` | Compile to bytecode and execute `pub fn main() -> Nil` on the Blood VM. |
-| `oxide build <path> [-o <out>] [--target js\|browser\|web\|esm] [--lib] [--stdout]` | Typecheck and transpile `.ox` file(s) to ES module `.js`. |
+| `oxide build <path> [-o <out>] [--target js\|browser\|web\|esm\|blood\|native] [--lib] [--stdout]` | Transpile `.ox` to ES module `.js`, native `.blood` source, or compile a standalone native binary via Blood. |
 | `oxide js <path> [-o <out>] [--stdout] [--lib]` | Alias for `oxide build`. |
 | `oxide check [--json] <path>` | Run type, effect, exhaustiveness, refinement, and `.d.ts` checks without executing. |
 | `oxide fmt [--check] <path>` | Format `.ox` files into canonical 2-space style (`--check` exits `1` if changes are needed). |
@@ -1056,6 +1056,7 @@ pat_list      = pattern { "," pattern } ;
 | `src/codegen.blood` | Stack bytecode compiler with guaranteed `OP_TAIL_CALL` emission |
 | `src/vm.blood` | Stack VM with `Copy` arenas, O(1) persistent lists, native Blood handlers & mocks |
 | `src/web_vm.blood` | Pure `URL`/`URLSearchParams`/`json`/`uri`, VNode HTML SSR, and deterministic Web mocks |
+| `src/bloodgen.blood` | Native Blood (`0.0.25`) transpiler (`--target blood` / `--target native`, `loop` TCO, direct `blood:*` calls) |
 | `src/jsgen.blood` | ES module JS transpiler (`__tco` loops, DOM runtime, `__ox` npm/`.d.ts` interop) |
 | `src/fmt.blood` | Single-style canonical 2-space `.ox` formatter with comment preservation |
 | `src/main.blood` | `oxide` CLI (`run`, `build`/`js`, `check [--json]`, `fmt`, `test`) |
