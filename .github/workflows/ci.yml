@@ -12,6 +12,7 @@ permissions:
 
 env:
   BLOOD_TOOLCHAIN: "0.0.25"
+  BLOOD_TOOLCHAIN_AUTO: "1"
 
 jobs:
   test:
@@ -27,6 +28,7 @@ jobs:
         run: |
           curl -fsSL https://blood-lang.org/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "$BLOOD_TOOLCHAIN"
 
       - name: Check & test Blood compiler suite
         run: |
@@ -63,6 +65,7 @@ jobs:
         run: |
           curl -fsSL https://blood-lang.org/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "$BLOOD_TOOLCHAIN"
 
       - name: Build oxide (${{ matrix.target }})
         run: |
