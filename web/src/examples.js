@@ -4,14 +4,7 @@ import counterSrc from "../../examples/counter.oxi?raw";
 import frontendSrc from "../../examples/frontend.oxi?raw";
 import effectStdlibSrc from "../../examples/effect_stdlib.oxi?raw";
 
-export interface ExampleItem {
-  id: string;
-  label: string;
-  description: string;
-  code: string;
-}
-
-export const EXAMPLES: ExampleItem[] = [
+export const EXAMPLES = [
   {
     id: "hello",
     label: "hello.oxi",

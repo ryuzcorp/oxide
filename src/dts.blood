@@ -1810,12 +1810,18 @@ pub fn resolve_npm_dts_path(start_dir: str, spec: str) -> Option<(str, bool)> ne
     }
 
     let is_ambient = spec.starts_with("@types/") || spec.ends_with(".d.ts") || spec.ends_with(".d.mts")
+    let lookup_spec = if spec.starts_with("node:") {
+        let rest_v: view str = spec[5..spec.len()]
+        "@types/node/${rest_v.to_owned()}"
+    } else {
+        spec.clone()
+    }
     let cur = std.path.normalize(start_dir)
     loop (d: str = cur, depth: u32 = 0) {
         if depth > 24 { break .None }
         let nm = std.path.join(d, "node_modules")
         if (try { std.sys.Fs.exists(nm)? } catch { _ => false }) {
-            let target = std.path.join(nm, spec)
+            let target = std.path.join(nm, lookup_spec)
             // 1. Direct `.d.ts` file inside node_modules (e.g. `typescript/lib/lib.dom.d.ts`)
             if (target.ends_with(".d.ts") || target.ends_with(".d.mts")) && (try { std.sys.Fs.exists(target)? } catch { _ => false }) {
                 return .Some((std.path.normalize(target), true))
@@ -1920,6 +1926,23 @@ pub fn resolve_untyped_js_module(start_dir: str, spec: str) -> Option<Option<str
     }
 }
 
+pub fn discover_ambient_node_dts(start_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = std.path.normalize(start_dir)
+    loop (d: str = cur, depth: u32 = 0) {
+        if depth > 24 { break .None }
+        let nm = std.path.join(d, "node_modules")
+        if (try { std.sys.Fs.exists(nm)? } catch { _ => false }) {
+            let node_globals = std.path.join(std.path.join(std.path.join(nm, "@types"), "node"), "globals.d.ts")
+            if (try { std.sys.Fs.exists(node_globals)? } catch { _ => false }) {
+                return .Some(std.path.normalize(node_globals))
+            }
+        }
+        let parent = try { std.path.parent(d)? } catch { _ => break .None }
+        if parent == d || parent.is_empty() { break .None }
+        continue(parent, depth + 1)
+    }
+}
+
 pub fn discover_ambient_web_dts(start_dir: str) -> Option<str> needs { std.sys.Fs } {
     let cur = std.path.normalize(start_dir)
     loop (d: str = cur, depth: u32 = 0) {
@@ -1965,7 +1988,7 @@ pub fn load_dts_file_recursive(
 
     for i in 0..reexports.len() {
         let sub_spec = reexports[i]
-        if sub_spec.starts_with("./") || sub_spec.starts_with("../") {
+        if !sub_spec.starts_with("/") && !sub_spec.starts_with("http://") && !sub_spec.starts_with("https://") && (sub_spec.starts_with("./") || sub_spec.starts_with("../") || sub_spec.ends_with(".d.ts") || sub_spec.ends_with(".d.mts")) {
             let joined = std.path.normalize(std.path.join(base_dir, sub_spec))
             let candidate: Option<str> = if (joined.ends_with(".d.ts") || joined.ends_with(".d.mts")) && (try { std.sys.Fs.exists(joined)? } catch { _ => false }) {
                 .Some(joined)

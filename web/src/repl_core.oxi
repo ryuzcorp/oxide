@@ -1,7 +1,27 @@
 // Pure Oxide REPL helpers: multi-line balance detection, editor def extraction,
-// and session counters. Shared between the browser REPL and Oxide tests.
+// session counters, and help text. Shared between the browser REPL and Oxide tests.
 pub type Balance {
   Balance(Int, Int, Int, Bool)
+}
+
+pub fn prompt_main() -> String {
+  "[1m[38;2;249;115;22moxi>[0m "
+}
+
+pub fn prompt_cont() -> String {
+  "[2m[38;2;249;115;22m...>[0m "
+}
+
+pub fn repl_banner() -> String {
+  "[1m[38;2;249;115;22moxide[0m [2mv0.1.0[0m [38;2;139;147;166minteractive REPL (ghostty-web + WebAssembly)[0m\r\n[38;2;139;147;166minitializing oxide.wasm...[0m"
+}
+
+pub fn repl_help_text() -> String {
+  string.join(["[1mOxide REPL commands:[0m", "  [38;2;249;115;22m:load[0m      Load definitions from editor (excluding main)", "  [38;2;249;115;22m:run[0m       Run editor main() in this terminal", "  [38;2;249;115;22m:check[0m     Type & effect check the editor buffer", "  [38;2;249;115;22m:js[0m <code> Transpile editor or snippet to ES module JS", "  [38;2;249;115;22m:defs[0m      Show active REPL definitions and let bindings", "  [38;2;249;115;22m:reset[0m     Clear all REPL definitions and bindings", "  [38;2;249;115;22m:clear[0m     Clear terminal output", "  [38;2;249;115;22m:version[0m   Print Oxide version", "[38;2;139;147;166mShortcuts: Up/Down history · Ctrl+C cancel · Ctrl+L clear · multi-line auto-continues[0m"], "\r\n")
+}
+
+pub fn repl_version_line() -> String {
+  "[38;2;249;115;22moxide[0m 0.1.0 (wasm32-unknown-unknown)"
 }
 
 fn skip_to_nl(xs: List(String)) -> List(String) {
@@ -128,6 +148,18 @@ pub fn format_session_meta(defs: String, stmts: String) -> String {
   "${d} ${dw} · ${s} ${sw}"
 }
 
+pub fn is_meta_command(raw: String) -> Bool {
+  string.starts_with(string.trim(raw), ":")
+}
+
+pub fn format_diag_ansi(code: String, message: String, file: String, line: Int, col: Int, hint: String) -> String {
+  let head = "[38;2;248;113;113merror[${code}][0m [1m${message}[0m [38;2;139;147;166m(${file}:${line}:${col})[0m"
+  case hint == "" {
+    True -> head
+    False -> "${head}\r\n  [38;2;103;232;249mhint:[0m ${hint}"
+  }
+}
+
 test "needs_more_input detects unclosed blocks, strings, and trailing pipes" {
   assert needs_more_input("fn f(x: Int) -> Int {") == True
   assert needs_more_input("fn f(x: Int) -> Int { x }") == False
@@ -147,4 +179,11 @@ test "extract_top_level_defs drops pub fn main" {
 test "format_session_meta pluralizes correctly" {
   assert format_session_meta("", "") == "0 defs · 0 lets"
   assert format_session_meta("fn a() -> Int { 1 }", "let x = 1") == "1 def · 1 let"
+}
+
+test "repl banner and help text come from Oxide" {
+  assert string.contains(repl_banner(), "oxide")
+  assert string.contains(repl_help_text(), ":load")
+  assert is_meta_command("  :help") == True
+  assert is_meta_command("1 + 2") == False
 }

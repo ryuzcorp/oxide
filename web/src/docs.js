@@ -2,7 +2,7 @@ import "./base.css";
 import * as stylex from "@stylexjs/stylex";
 import { badge } from "coatx/badge";
 import { button } from "coatx/button";
-import { theme, themeVars, type ThemeMode } from "coatx/themes.stylex";
+import { theme, themeVars } from "coatx/themes.stylex";
 import docsMd from "../../DOCS.md?raw";
 import { docsUi } from "./docs.stylex";
 import { js_html, oxide_html } from "./highlight.js";
@@ -10,7 +10,6 @@ import { ui } from "./styles.stylex";
 import { getCoatxOverrides, oxideDarkSyntax, oxideLightSyntax } from "./theme.stylex";
 
 if (import.meta.env.DEV) {
-  // @ts-expect-error virtual module provided by @stylexjs/unplugin
   import("virtual:stylex:runtime");
 }
 
@@ -21,16 +20,16 @@ const SUN_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" st
 const MOON_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>`;
 const LOGO_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" style="flex:0 0 auto;display:block"><rect x="2" y="2" width="20" height="20" rx="5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-width="1.6"/><path d="M7.5 8.5l4 3.5-4 3.5M13 15.5h3.5" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
-const sx = (...s: stylex.StyleXStyles[]) => stylex.props(...s).className ?? "";
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const slugify = (s: string) =>
+const sx = (...s) => stylex.props(...s).className ?? "";
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const slugify = (s) =>
   s
     .toLowerCase()
     .replace(/`[^`]*`/g, (m) => m.slice(1, -1))
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-const TOK_MAP: Record<string, () => string> = {
+const TOK_MAP = {
   kw: () => sx(ui.tokKw),
   ty: () => sx(ui.tokTy),
   var: () => sx(ui.tokVar),
@@ -42,16 +41,15 @@ const TOK_MAP: Record<string, () => string> = {
   cmt: () => sx(ui.tokCmt),
   op: () => sx(ui.tokOp),
 };
-const tokCls = (k: string) => TOK_MAP[k]?.() ?? "";
+const tokCls = (k) => TOK_MAP[k]?.() ?? "";
 
-function renderInline(raw: string): string {
-  const parts: string[] = [];
-  let s = raw;
+function renderInline(raw) {
+  const parts = [];
   const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)|\*[^*]+\*)/g;
   let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = tokenRe.exec(s)) !== null) {
-    if (m.index > last) parts.push(esc(s.slice(last, m.index)));
+  let m;
+  while ((m = tokenRe.exec(raw)) !== null) {
+    if (m.index > last) parts.push(esc(raw.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith("`")) {
       parts.push(`<code class="${sx(docsUi.inlineCode)}">${esc(tok.slice(1, -1))}</code>`);
@@ -71,31 +69,24 @@ function renderInline(raw: string): string {
     }
     last = m.index + tok.length;
   }
-  if (last < s.length) parts.push(esc(s.slice(last)));
+  if (last < raw.length) parts.push(esc(raw.slice(last)));
   return parts.join("");
 }
 
-interface TocEntry {
-  id: string;
-  label: string;
-}
+const codeSnippets = [];
 
-const codeSnippets: string[] = [];
-
-function parseMarkdown(md: string): { html: string; toc: TocEntry[] } {
+function parseMarkdown(md) {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
-  const out: string[] = [];
-  const toc: TocEntry[] = [];
+  const out = [];
+  const toc = [];
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i];
-
-    // Fenced code block
     const fence = /^```(\w*)/.exec(line);
     if (fence) {
       const lang = fence[1] || "text";
-      const buf: string[] = [];
+      const buf = [];
       i++;
       while (i < lines.length && !lines[i].startsWith("```")) {
         buf.push(lines[i]);
@@ -120,71 +111,45 @@ function parseMarkdown(md: string): { html: string; toc: TocEntry[] } {
       continue;
     }
 
-    // Blank line
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
+    if (!line.trim()) { i++; continue; }
+    if (/^---+$/.test(line.trim())) { out.push(`<hr class="${sx(docsUi.hr)}" />`); i++; continue; }
 
-    // HR
-    if (/^---+$/.test(line.trim())) {
-      out.push(`<hr class="${sx(docsUi.hr)}" />`);
-      i++;
-      continue;
-    }
-
-    // Headings
     const hm = /^(#{1,4})\s+(.+)$/.exec(line);
     if (hm) {
       const level = hm[1].length;
       const rawText = hm[2].trim();
       const id = slugify(rawText);
-      const clsMap = { 1: docsUi.h1, 2: docsUi.h2, 3: docsUi.h3, 4: docsUi.h4 } as const;
+      const clsMap = { 1: docsUi.h1, 2: docsUi.h2, 3: docsUi.h3, 4: docsUi.h4 };
       if (level === 2 && rawText !== "Table of Contents") {
         toc.push({ id, label: rawText.replace(/`/g, "") });
       }
-      out.push(`<h${level} id="${esc(id)}" class="${sx(clsMap[level as 1 | 2 | 3 | 4])}">${renderInline(rawText)}</h${level}>`);
+      out.push(`<h${level} id="${esc(id)}" class="${sx(clsMap[level])}">${renderInline(rawText)}</h${level}>`);
       i++;
       continue;
     }
 
-    // Table
     if (line.includes("|") && i + 1 < lines.length && /^\|?[\s:|-]+\|/.test(lines[i + 1])) {
-      const splitRow = (r: string) =>
-        r
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
+      const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
       const headers = splitRow(line);
       i += 2;
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].trim().includes("|")) {
-        rows.push(splitRow(lines[i]));
-        i++;
-      }
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes("|")) { rows.push(splitRow(lines[i])); i++; }
       out.push(
         `<div class="${sx(docsUi.tableWrap)}"><table class="${sx(docsUi.table)}"><thead><tr>${headers.map((h) => `<th class="${sx(docsUi.th)}">${renderInline(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td class="${sx(docsUi.td)}">${renderInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`,
       );
       continue;
     }
 
-    // Blockquote
     if (line.startsWith(">")) {
-      const qbuf: string[] = [];
-      while (i < lines.length && lines[i].startsWith(">")) {
-        qbuf.push(lines[i].replace(/^>\s?/, ""));
-        i++;
-      }
+      const qbuf = [];
+      while (i < lines.length && lines[i].startsWith(">")) { qbuf.push(lines[i].replace(/^>\s?/, "")); i++; }
       out.push(`<blockquote class="${sx(docsUi.blockquote)}">${qbuf.map(renderInline).join("<br />")}</blockquote>`);
       continue;
     }
 
-    // List
     if (/^[-*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
       const ordered = /^\d+\.\s+/.test(line);
-      const items: string[] = [];
+      const items = [];
       while (i < lines.length && (/^[-*]\s+/.test(lines[i]) || /^\d+\.\s+/.test(lines[i]))) {
         items.push(lines[i].replace(/^(?:[-*]|\d+\.)\s+/, ""));
         i++;
@@ -194,8 +159,7 @@ function parseMarkdown(md: string): { html: string; toc: TocEntry[] } {
       continue;
     }
 
-    // Paragraph
-    const pbuf: string[] = [];
+    const pbuf = [];
     while (
       i < lines.length &&
       lines[i].trim() &&
@@ -215,7 +179,7 @@ function parseMarkdown(md: string): { html: string; toc: TocEntry[] } {
   return { html: out.join("\n"), toc };
 }
 
-function loadTheme(): ThemeMode {
+function loadTheme() {
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === "light" || saved === "dark") return saved;
@@ -223,14 +187,14 @@ function loadTheme(): ThemeMode {
   return "dark";
 }
 
-function main(): void {
+function main() {
   const root = document.getElementById("docs-app");
   if (!root) return;
 
-  let mode: ThemeMode = loadTheme();
+  let mode = loadTheme();
   const { html, toc } = parseMarkdown(docsMd);
 
-  const applyTheme = (m: ThemeMode) => {
+  const applyTheme = (m) => {
     mode = m;
     try { localStorage.setItem(THEME_KEY, m); } catch { /* ignore */ }
     const syn = m === "dark" ? oxideDarkSyntax : oxideLightSyntax;
@@ -275,18 +239,16 @@ function main(): void {
     applyTheme(mode === "dark" ? "light" : "dark");
   });
 
-  const filterInput = document.getElementById("toc-filter") as HTMLInputElement | null;
+  const filterInput = document.getElementById("toc-filter");
   filterInput?.addEventListener("input", () => {
     const q = filterInput.value.trim().toLowerCase();
-    document.querySelectorAll<HTMLAnchorElement>("[data-toc-id]").forEach((a) => {
-      const show = !q || (a.textContent ?? "").toLowerCase().includes(q);
-      a.style.display = show ? "block" : "none";
+    document.querySelectorAll("[data-toc-id]").forEach((a) => {
+      a.style.display = !q || (a.textContent ?? "").toLowerCase().includes(q) ? "block" : "none";
     });
   });
 
   root.addEventListener("click", (ev) => {
-    const target = ev.target as HTMLElement | null;
-    const copyBtn = target?.closest<HTMLButtonElement>("[data-copy-snippet]");
+    const copyBtn = ev.target?.closest?.("[data-copy-snippet]");
     if (copyBtn) {
       const id = Number(copyBtn.dataset.copySnippet);
       navigator.clipboard?.writeText?.(codeSnippets[id] ?? "").then(() => {
@@ -296,7 +258,7 @@ function main(): void {
       }).catch(() => {});
       return;
     }
-    const tryBtn = target?.closest<HTMLButtonElement>("[data-try-snippet]");
+    const tryBtn = ev.target?.closest?.("[data-try-snippet]");
     if (tryBtn) {
       const id = Number(tryBtn.dataset.trySnippet);
       try { localStorage.setItem(PREFILL_KEY, codeSnippets[id] ?? ""); } catch { /* ignore */ }
@@ -304,10 +266,9 @@ function main(): void {
     }
   });
 
-  // Active section highlight in sidebar
   const mainEl = document.getElementById("docs-main");
-  const tocLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>("[data-toc-id]"));
-  const sections = toc.map((t) => document.getElementById(t.id)).filter((el): el is HTMLElement => Boolean(el));
+  const tocLinks = Array.from(document.querySelectorAll("[data-toc-id]"));
+  const sections = toc.map((t) => document.getElementById(t.id)).filter(Boolean);
   const updateActive = () => {
     const top = (mainEl?.scrollTop ?? 0) + 120;
     let activeId = toc[0]?.id ?? "";
@@ -315,8 +276,7 @@ function main(): void {
       if (s.offsetTop <= top) activeId = s.id;
     }
     for (const a of tocLinks) {
-      const isAct = a.dataset.tocId === activeId;
-      a.className = isAct ? sx(docsUi.tocLink, docsUi.tocLinkActive) : sx(docsUi.tocLink);
+      a.className = a.dataset.tocId === activeId ? sx(docsUi.tocLink, docsUi.tocLinkActive) : sx(docsUi.tocLink);
     }
   };
   mainEl?.addEventListener("scroll", updateActive, { passive: true });

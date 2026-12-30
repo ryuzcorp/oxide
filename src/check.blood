@@ -3644,7 +3644,7 @@ priv fn Checker.check_jsx_vnode_children(
                 let rt = ck.unwrap_refinement_base(r.ty)
                 let ok_child = is_vnode_ty(ck.inf, rt.clone())
                     || is_option_vnode_ty(ck.inf, rt.clone())
-                    || (rt is .Str) || (rt is .Int) || (rt is .Float) || (rt is .Bool) || (rt is .Nil) || (rt is .Error)
+                    || (rt is .Str) || (rt is .Int) || (rt is .Float) || (rt is .Bool) || (rt is .Nil) || (rt is .Var(_)) || (rt is .Error)
                 if !ok_child {
                     let ts = format_ty(ck.inf, rt)
                     ck.err(
@@ -4012,7 +4012,7 @@ priv fn Checker.check_jsx_element(
                     .Named { type_key, args, .. } => type_key == "Option" && args.len() == 1 && (ck.inf.resolve_ty(args[0]) is .Str),
                     _ => false,
                 }
-                let ok_attr = (rt is .Str) || (rt is .Bool) || (rt is .Int) || (rt is .Float) || is_opt_str || (rt is .Error)
+                let ok_attr = (rt is .Str) || (rt is .Bool) || (rt is .Int) || (rt is .Float) || is_opt_str || (rt is .Var(_)) || (rt is .Error)
                 if !ok_attr {
                     let ts = format_ty(ck.inf, rt)
                     ck.err(

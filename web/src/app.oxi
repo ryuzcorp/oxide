@@ -6,6 +6,10 @@
 // and textarea selection/scroll/clipboard/drag primitives live in `./host.js`.
 import "./host.js" as host
 import highlight
+import "coatx/alert" as cx_alert
+import "coatx/kbd" as cx_kbd
+import "coatx/native-select" as cx_sel
+import "coatx/resizable" as cx_res
 
 pub type DiagItem {
   DiagItem(String, String, String, Int, Int, String)
@@ -287,7 +291,7 @@ fn build_diag_cards(diags: List(DiagItem), acc: List(View)) -> List(View) {
           <span class={host.cls("badge_error")}>{code}</span>
           <span class={host.cls("muted")}>{"${file}:${line}:${col}"}</span>
         </div>
-        <div class={host.cls("alert_title")}>{msg}</div>
+        <div class={cx_alert.alert_title()}>{msg}</div>
         {hint_view}
       </button>
       build_diag_cards(rest, [card, ..acc])
@@ -689,8 +693,8 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
   let ex_count = float.round(host.example_count())
   let diag_content = case diag_count == 0 {
     True -> <div class={host.cls("diag_ok")}>
-      <div class={host.cls("alert_title")}>{"No errors"}</div>
-      <div class={host.cls("alert_desc")}>{"Types, effects, exhaustiveness, and refinements verified."}</div>
+      <div class={cx_alert.alert_title()}>{"No errors"}</div>
+      <div class={cx_alert.alert_description()}>{"Types, effects, exhaustiveness, and refinements verified."}</div>
     </div>
     False -> <>{..build_diag_cards(diags, [])}</>
   }
@@ -710,11 +714,11 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
         <span class={host.cls("version")}>{"v0.1"}</span>
       </div>
       <div class={host.cls("toolbar")}>
-        <div class={host.cls("select_wrap")} title="Load an example program">
+        <div class={cx_sel.native_select_wrapper()} title="Load an example program">
           <select id="example-select" aria-label="Example program" class={host.cls("select")} value={ex_id} on_change={fn(ev: Event) -> Nil {
             send(.SelectExample(ev.value))
           }}>{..build_options(0, ex_count, [])}</select>
-          <span class={host.cls("select_icon")} aria-hidden="true">{chevron_icon()}</span>
+          <span class={cx_sel.native_select_icon()} aria-hidden="true">{chevron_icon()}</span>
         </div>
         <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
           send(.RunCode)
@@ -747,9 +751,9 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
               <span>{"main.oxi"}</span>
             </div>
             <div class={host.cls("pane_meta_desktop")}>
-              <kbd class={host.cls("kbd")}>{"Ctrl+↵"}</kbd>
+              <kbd class={cx_kbd.kbd()}>{"Ctrl+↵"}</kbd>
               {" run · "}
-              <kbd class={host.cls("kbd")}>{"Ctrl+⇧+F"}</kbd>
+              <kbd class={cx_kbd.kbd()}>{"Ctrl+⇧+F"}</kbd>
               {" format"}
             </div>
           </div>
@@ -775,7 +779,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
         }} on_dblclick={fn(_ev: Event) -> Nil {
           host.reset_split_v()
         }}>
-          <span class={host.cls("grip_v")}></span>
+          <span class={cx_res.resizable_handle_grip()}></span>
         </div>
         <div class={host.cls("result_pane")}>
           <div class={host.cls("pane_header")}>

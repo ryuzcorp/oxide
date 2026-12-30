@@ -372,6 +372,11 @@ pub fn load_program_from_disk(entry_path: str) -> LoadedProgram needs { std.sys.
         let dummy = DtsNpmModule.empty("@types/web", web_dts.clone(), true)
         load_dts_file_recursive(web_dts, mut st.dts, false, mut dummy, 0)
     }
+    // Auto-discover ambient Node `.d.ts` (`@types/node/globals.d.ts`) from node_modules if present
+    if discover_ambient_node_dts(start_dir) is .Some(node_dts) {
+        let dummy_node = DtsNpmModule.empty("@types/node", node_dts.clone(), true)
+        load_dts_file_recursive(node_dts, mut st.dts, false, mut dummy_node, 0)
+    }
     let root_opt = load_file_dfs(mut st, canon, entry_path, .None)
     let root_idx = root_opt ?? 0u32
     LoadedProgram {

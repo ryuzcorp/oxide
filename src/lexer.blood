@@ -114,6 +114,13 @@ priv fn is_ascii_digit(b: u8) -> bool {
     b >= '0' && b <= '9'
 }
 
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(10 + (b - 'a')) }
+    if b >= 'A' && b <= 'F' { return .Some(10 + (b - 'A')) }
+    .None
+}
+
 priv fn is_ident_continue(b: u8) -> bool {
     is_ascii_lower(b) || is_ascii_upper(b) || is_ascii_digit(b) || b == '_'
 }
@@ -470,6 +477,36 @@ priv fn Lexer.scan_string(mut lx: Lexer, sm: SourceMap, start: u32, line: u32, c
                 '"' => cur.push_byte('"'),
                 '$' => cur.push_byte('$'),
                 '0' => cur.push_byte(0),
+                'e' => cur.push_byte(27),
+                'x' => {
+                    let h1 = hex_val(lx.peek())
+                    let h2 = hex_val(lx.peek_at(1))
+                    if h1 is .Some(v1) {
+                        if h2 is .Some(v2) {
+                            lx.advance_char()
+                            lx.advance_char()
+                            cur.push_byte(v1 * 16 + v2)
+                        } else {
+                            let sp = lx.make_span(esc_start, esc_line, esc_col)
+                            lx.diags.push(make_error(
+                                sm,
+                                "E0100",
+                                sp,
+                                "Invalid \\x escape sequence in string literal",
+                                "Write two hexadecimal digits after \\x (e.g. '\\x1b')",
+                            ))
+                        }
+                    } else {
+                        let sp = lx.make_span(esc_start, esc_line, esc_col)
+                        lx.diags.push(make_error(
+                            sm,
+                            "E0100",
+                            sp,
+                            "Invalid \\x escape sequence in string literal",
+                            "Write two hexadecimal digits after \\x (e.g. '\\x1b')",
+                        ))
+                    }
+                },
                 _ => {
                     let sp = lx.make_span(esc_start, esc_line, esc_col)
                     lx.diags.push(make_error(
@@ -477,7 +514,7 @@ priv fn Lexer.scan_string(mut lx: Lexer, sm: SourceMap, start: u32, line: u32, c
                         "E0100",
                         sp,
                         "Invalid escape sequence in string literal",
-                        "Supported escapes are \\n, \\r, \\t, \\\\, \\\", \\$, and \\0",
+                        "Supported escapes are \\n, \\r, \\t, \\\\, \\\", \\$, \\0, \\e, and \\xHH",
                     ))
                     cur.push_byte(esc)
                 },

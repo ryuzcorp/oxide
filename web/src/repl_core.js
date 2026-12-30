@@ -1073,6 +1073,26 @@ const __oxi = (globalThis.__OXIDE_RT__ ??= (() => {
   };
 })());
 
+export function prompt_main() {
+  return "\u001b[1m\u001b[38;2;249;115;22moxi>\u001b[0m ";
+}
+
+export function prompt_cont() {
+  return "\u001b[2m\u001b[38;2;249;115;22m...>\u001b[0m ";
+}
+
+export function repl_banner() {
+  return "\u001b[1m\u001b[38;2;249;115;22moxide\u001b[0m \u001b[2mv0.1.0\u001b[0m \u001b[38;2;139;147;166minteractive REPL (ghostty-web + WebAssembly)\u001b[0m\r\n\u001b[38;2;139;147;166minitializing oxide.wasm...\u001b[0m";
+}
+
+export function repl_help_text() {
+  return __oxi.builtins["string.join"](__oxi.cons("\u001b[1mOxide REPL commands:\u001b[0m", __oxi.cons("  \u001b[38;2;249;115;22m:load\u001b[0m      Load definitions from editor (excluding main)", __oxi.cons("  \u001b[38;2;249;115;22m:run\u001b[0m       Run editor main() in this terminal", __oxi.cons("  \u001b[38;2;249;115;22m:check\u001b[0m     Type & effect check the editor buffer", __oxi.cons("  \u001b[38;2;249;115;22m:js\u001b[0m <code> Transpile editor or snippet to ES module JS", __oxi.cons("  \u001b[38;2;249;115;22m:defs\u001b[0m      Show active REPL definitions and let bindings", __oxi.cons("  \u001b[38;2;249;115;22m:reset\u001b[0m     Clear all REPL definitions and bindings", __oxi.cons("  \u001b[38;2;249;115;22m:clear\u001b[0m     Clear terminal output", __oxi.cons("  \u001b[38;2;249;115;22m:version\u001b[0m   Print Oxide version", __oxi.cons("\u001b[38;2;139;147;166mShortcuts: Up/Down history · Ctrl+C cancel · Ctrl+L clear · multi-line auto-continues\u001b[0m", __oxi.EMPTY)))))))))), "\r\n");
+}
+
+export function repl_version_line() {
+  return "\u001b[38;2;249;115;22moxide\u001b[0m 0.1.0 (wasm32-unknown-unknown)";
+}
+
 function skip_to_nl(__a0) {
   let xs = __a0;
   __tco: while (true) {
@@ -1343,7 +1363,7 @@ function scan_balance(__a0, __a1, __a2, __a3, __a4) {
 
 export function needs_more_input(buf) {
   const __v0 = scan_balance(__oxi.builtins["string.to_graphemes"](buf), 0, 0, 0, false);
-  if (!((__v0 && __v0.$tag === "Balance" && __v0.$a.length === 4))) __oxi.assertFail("web/src/repl_core.oxi:40:3: pattern match failed");
+  if (!((__v0 && __v0.$tag === "Balance" && __v0.$a.length === 4))) __oxi.assertFail("web/src/repl_core.oxi:60:3: pattern match failed");
   const b = __v0.$a[0];
   const p = __v0.$a[1];
   const k = __v0.$a[2];
@@ -1593,5 +1613,22 @@ export function format_session_meta(defs, stmts) {
   })();
   const sw = __v5;
   return (__oxi.fmt(d) + " " + __oxi.fmt(dw) + " · " + __oxi.fmt(s) + " " + __oxi.fmt(sw));
+}
+
+export function is_meta_command(raw) {
+  return __oxi.builtins["string.starts_with"](__oxi.builtins["string.trim"](raw), ":");
+}
+
+export function format_diag_ansi(code, message, file, line, col, hint) {
+  const __v0 = ("\u001b[38;2;248;113;113merror[" + __oxi.fmt(code) + "]\u001b[0m \u001b[1m" + __oxi.fmt(message) + "\u001b[0m \u001b[38;2;139;147;166m(" + __oxi.fmt(file) + ":" + __oxi.fmt(line) + ":" + __oxi.fmt(col) + ")\u001b[0m");
+  const head = __v0;
+  const __s1 = __oxi.eq(hint, "");
+  if ((__s1 === true)) {
+    return head;
+  }
+  if ((__s1 === false)) {
+    return (__oxi.fmt(head) + "\r\n  \u001b[38;2;103;232;249mhint:\u001b[0m " + __oxi.fmt(hint));
+  }
+  return __oxi.assertFail("non-exhaustive case");
 }
 

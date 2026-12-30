@@ -1,5 +1,4 @@
 import * as stylex from "@stylexjs/stylex";
-import type { ThemeMode, ThemeOverrides } from "coatx/themes.stylex";
 
 /**
  * Oxide-specific StyleX variables (syntax highlight palette & terminal surface)
@@ -57,7 +56,7 @@ export const oxideDarkSyntax = stylex.createTheme(oxideVars, {
 });
 
 /** Scoped `coatx` token overrides giving Oxide its signature rust/amber accent. */
-export function getCoatxOverrides(mode: ThemeMode): ThemeOverrides {
+export function getCoatxOverrides(mode) {
   if (mode === "light") {
     return {
       radius: "0.5rem",
