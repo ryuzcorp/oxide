@@ -20,7 +20,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     print_out("  oxide --version                                Print version\n")
 }
 
-priv fn collect_ox_files_rec(path: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn collect_oxi_files_rec(path: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.stat(path)?
     match st.kind {
         .File => {
@@ -39,7 +39,7 @@ priv fn collect_ox_files_rec(path: str, mut out: Vec<str>) needs { std.sys.Fs } 
                 match cst.kind {
                     .Dir => {
                         if !names[i].starts_with(".") {
-                            collect_ox_files_rec(child, mut out)?
+                            collect_oxi_files_rec(child, mut out)?
                         }
                     },
                     .File => {
@@ -55,10 +55,10 @@ priv fn collect_ox_files_rec(path: str, mut out: Vec<str>) needs { std.sys.Fs } 
     }
 }
 
-priv fn collect_ox_files(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+priv fn collect_oxi_files(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
     let files: Vec<str> = []
     try {
-        collect_ox_files_rec(path, mut files)?
+        collect_oxi_files_rec(path, mut files)?
         .Ok(files)
     } catch {
         std.sys.IoError { kind, .. } => .Err("Cannot access '${path}': ${kind}"),
@@ -181,7 +181,7 @@ priv fn cmd_check(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let merged_sm = SourceMap.new()
 
     for i in 0..paths.len() {
-        match collect_ox_files(paths[i]) {
+        match collect_oxi_files(paths[i]) {
             .Ok(fs) => {
                 for j in 0..fs.len() {
                     all_files.push(fs[j].clone())
@@ -235,7 +235,7 @@ priv fn cmd_fmt(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
     let all_files: Vec<str> = []
     for i in 0..paths.len() {
-        match collect_ox_files(paths[i]) {
+        match collect_oxi_files(paths[i]) {
             .Ok(fs) => {
                 for j in 0..fs.len() { all_files.push(fs[j].clone()) }
             },
@@ -309,7 +309,7 @@ priv fn cmd_test(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.C
 
     let all_files: Vec<str> = []
     for i in 0..args.len() {
-        match collect_ox_files(args[i]) {
+        match collect_oxi_files(args[i]) {
             .Ok(fs) => {
                 for j in 0..fs.len() { all_files.push(fs[j].clone()) }
             },
@@ -512,7 +512,7 @@ priv fn cmd_build_js(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
 
     let entry_files: Vec<str> = []
     for pi in 0..paths.len() {
-        match collect_ox_files(paths[pi]) {
+        match collect_oxi_files(paths[pi]) {
             .Ok(fs) => {
                 for fi in 0..fs.len() { entry_files.push(fs[fi].clone()) }
             },

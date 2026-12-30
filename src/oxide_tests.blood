@@ -550,10 +550,10 @@ pub fn check_web(inp: HTMLInputElement) -> String needs { Web } {
     assert checked.diagnostics.len() == 0
     let js_mods = transpile_program_js(checked, .Some("web.js"), false)
     let js = js_mods[0].code
-    assert js.contains("__ox.builtins[\"URL.new\"]")
-    assert js.contains("__ox.dtsStatic(\"URL\", \"canParse\"")
-    assert js.contains("__ox.dtsStatic(\"\", \"btoa\"")
-    assert js.contains("__ox.fromJsProp(")
+    assert js.contains("__oxi.builtins[\"URL.new\"]")
+    assert js.contains("__oxi.dtsStatic(\"URL\", \"canParse\"")
+    assert js.contains("__oxi.dtsStatic(\"\", \"btoa\"")
+    assert js.contains("__oxi.fromJsProp(")
     assert js.contains("true, false") // nullable -> Option wrapping
 
     // Verify `btoa` without `needs { Web }` fails with E0402
@@ -642,9 +642,9 @@ pub fn main() -> Nil needs { Console } {
         assert js.contains("import * as greeter from \"greeter\";")
         assert js.contains("import * as tiny from \"tiny-js\";")
         assert js.contains("import * as helper from \"./helper.js\";")
-        assert js.contains("__ox.npmCall(greeter, \"formatGreeting\"")
-        assert js.contains("__ox.npmCall(greeter, \"default\"")
-        assert js.contains("__ox.npmNew(greeter, \"Counter\"")
+        assert js.contains("__oxi.npmCall(greeter, \"formatGreeting\"")
+        assert js.contains("__oxi.npmCall(greeter, \"default\"")
+        assert js.contains("__oxi.npmNew(greeter, \"Counter\"")
         assert !js.contains("require(")
         assert !js.contains("module.exports")
 
@@ -876,7 +876,7 @@ pub fn main() -> Nil needs { Console } {
     let blood_code = transpile_program_blood(move checked)
     assert blood_code.contains("loop {")
     assert blood_code.contains("break \"client error: $${code}\"")
-    assert !blood_code.contains("else { ox_unreachable() }\n}")
+    assert !blood_code.contains("else { oxi_unreachable() }\n}")
 
     // Multi-error `try` must reject with E0406 instead of dropping `caught[1..]`
     let multi_try = check_src(r#"

@@ -32,3 +32,5 @@ export function sync_scroll(): void;
 export function copy_text(text: string, onDone: () => void, onReset: () => void): void;
 export function start_drag_v(ev: any): void;
 export function start_drag_h(ev: any): void;
+export function reset_split_v(): void;
+export function reset_split_h(): void;

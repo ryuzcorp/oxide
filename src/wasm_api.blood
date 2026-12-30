@@ -230,7 +230,7 @@ priv fn wasm_adjust_diags(diags: [Diagnostic], line_offset: u64, file: str) -> V
     out
 }
 
-priv const REPL_SENTINEL: str = "__OX_REPL_VAL__:"
+priv const REPL_SENTINEL: str = "__OXI_REPL_VAL__:"
 
 priv fn wasm_split_sentinel(raw_stdout: str) -> (str, Option<str>) {
     let lines = raw_stdout.lines()
@@ -423,7 +423,7 @@ priv fn wasm_eval_repl_json(req_str: str) -> str {
             .None => "${prefix}${header_line}${prior}${trimmed}\nNil\n}\n",
         }
     } else {
-        "${prefix}${header_line}${prior}let __ox_repl_val = (\n${trimmed}\n)\nConsole.print(\"${REPL_SENTINEL}$${__ox_repl_val}\")\nNil\n}\n"
+        "${prefix}${header_line}${prior}let __oxi_repl_val = (\n${trimmed}\n)\nConsole.print(\"${REPL_SENTINEL}$${__oxi_repl_val}\")\nNil\n}\n"
     }
 
     let line_off = if is_let { header_lines } else { header_lines + 1 }
@@ -437,7 +437,7 @@ priv fn wasm_eval_repl_json(req_str: str) -> str {
         let fallback_src = if is_let {
             "${prefix}${header_line}${prior}${trimmed}\nNil\n}\n"
         } else {
-            "${prefix}${header_line}${prior}let __ox_repl_val = (\n${trimmed}\n)\nNil\n}\n"
+            "${prefix}${header_line}${prior}let __oxi_repl_val = (\n${trimmed}\n)\nNil\n}\n"
         }
         let loaded2 = load_single_source("repl.oxi", fallback_src)
         checked = check_program(move loaded2)

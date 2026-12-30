@@ -1,3 +1,4 @@
+import path from "node:path";
 import stylex from "@stylexjs/unplugin";
 import { defineConfig } from "vite";
 
@@ -20,6 +21,12 @@ export default defineConfig(({ command }) => ({
     target: "es2022",
     outDir: "dist",
     assetsInlineLimit: 0,
+    rollupOptions: {
+      input: {
+        main: path.resolve(import.meta.dirname, "index.html"),
+        docs: path.resolve(import.meta.dirname, "docs/index.html"),
+      },
+    },
   },
   optimizeDeps: {
     exclude: ["ghostty-web"],

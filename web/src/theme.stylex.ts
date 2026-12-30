@@ -6,10 +6,10 @@ import type { ThemeMode, ThemeOverrides } from "coatx/themes.stylex";
  * that complement `coatx/tokens.stylex` (`colors`, `radii`, `fonts`, `shadows`, `motion`).
  */
 export const oxideVars = stylex.defineVars({
-  chromeBg: "oklch(0.13 0.006 260)",
-  termBg: "oklch(0.155 0.008 260)",
-  headerBg: "oklch(0.195 0.008 260)",
-  gutterBg: "oklch(0 0 0 / 16%)",
+  chromeBg: "oklch(0.135 0.006 260)",
+  termBg: "#0e1115",
+  headerBg: "oklch(0.205 0.009 260)",
+  gutterBg: "oklch(0 0 0 / 18%)",
   synKw: "#fb923c",
   synTy: "#67e8f9",
   synVar: "#c084fc",
@@ -23,9 +23,9 @@ export const oxideVars = stylex.defineVars({
 });
 
 export const oxideLightSyntax = stylex.createTheme(oxideVars, {
-  chromeBg: "oklch(0.965 0.003 260)",
-  termBg: "oklch(0.985 0.002 260)",
-  headerBg: "oklch(0.955 0.004 260)",
+  chromeBg: "oklch(0.96 0.003 260)",
+  termBg: "#ffffff",
+  headerBg: "oklch(0.965 0.004 260)",
   gutterBg: "oklch(0 0 0 / 3%)",
   synKw: "#c2410c",
   synTy: "#0e7490",
@@ -40,10 +40,10 @@ export const oxideLightSyntax = stylex.createTheme(oxideVars, {
 });
 
 export const oxideDarkSyntax = stylex.createTheme(oxideVars, {
-  chromeBg: "oklch(0.13 0.006 260)",
-  termBg: "oklch(0.155 0.008 260)",
-  headerBg: "oklch(0.195 0.008 260)",
-  gutterBg: "oklch(0 0 0 / 16%)",
+  chromeBg: "oklch(0.135 0.006 260)",
+  termBg: "#0e1115",
+  headerBg: "oklch(0.205 0.009 260)",
+  gutterBg: "oklch(0 0 0 / 18%)",
   synKw: "#fb923c",
   synTy: "#67e8f9",
   synVar: "#c084fc",

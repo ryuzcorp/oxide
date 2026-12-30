@@ -734,8 +734,8 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
         <button type="button" class={host.cls("btn_theme")} title={theme_title} aria-label="Toggle theme" on_click={fn(_ev: Event) -> Nil {
           send(.ToggleTheme)
         }}>{theme_icon(theme_mode)}</button>
+        <a class={host.cls("nav_link")} href="./docs/">{"Docs"}</a>
         <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">{"GitHub"}</a>
-        <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide/blob/main/DOCS.md" target="_blank" rel="noreferrer">{"Docs"}</a>
       </div>
     </header>
     <main id="workspace" class={host.cls("workspace")}>
@@ -770,8 +770,10 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
             </div>
           </div>
         </div>
-        <div id="splitter-v" class={host.cls("splitter_v")} role="separator" aria-orientation="vertical" tabindex="0" on_pointerdown={fn(ev: Event) -> Nil {
+        <div id="splitter-v" class={host.cls("splitter_v")} role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize · Double-click to reset" on_pointerdown={fn(ev: Event) -> Nil {
           host.start_drag_v(ev)
+        }} on_dblclick={fn(_ev: Event) -> Nil {
+          host.reset_split_v()
         }}>
           <span class={host.cls("grip_v")}></span>
         </div>
@@ -817,8 +819,10 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
           </div>
         </div>
       </section>
-      <div id="splitter-h" class={host.cls("splitter_h")} role="separator" aria-orientation="horizontal" tabindex="0" on_pointerdown={fn(ev: Event) -> Nil {
+      <div id="splitter-h" class={host.cls("splitter_h")} role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize · Double-click to reset" on_pointerdown={fn(ev: Event) -> Nil {
         host.start_drag_h(ev)
+      }} on_dblclick={fn(_ev: Event) -> Nil {
+        host.reset_split_h()
       }}>
         <span class={host.cls("grip_h")}></span>
       </div>
@@ -848,7 +852,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
             }}>{":clear"}</button>
           </div>
         </div>
-        <div key="terminal-container" id="terminal-container" data-ox-ignore="true" class={host.cls("terminal_wrap")}></div>
+        <div key="terminal-container" id="terminal-container" data-oxi-ignore="true" class={host.cls("terminal_wrap")}></div>
       </section>
     </main>
   </div>

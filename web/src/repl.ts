@@ -33,10 +33,10 @@ const TERM_THEMES: Record<
   NonNullable<NonNullable<ConstructorParameters<typeof Terminal>[0]>["theme"]>
 > = {
   dark: {
-    background: "#0d1017",
-    foreground: "#e6e9ef",
+    background: "#0e1115",
+    foreground: "#e4e7ee",
     cursor: "#f97316",
-    cursorAccent: "#0d1017",
+    cursorAccent: "#0e1115",
     selectionBackground: "#2c3548",
     black: "#181b22",
     red: "#f87171",
@@ -45,8 +45,8 @@ const TERM_THEMES: Record<
     blue: "#60a5fa",
     magenta: "#c084fc",
     cyan: "#67e8f9",
-    white: "#e6e9ef",
-    brightBlack: "#5c657a",
+    white: "#e4e7ee",
+    brightBlack: "#636c82",
     brightRed: "#fca5a5",
     brightGreen: "#6ee7b7",
     brightYellow: "#fde68a",
@@ -56,10 +56,10 @@ const TERM_THEMES: Record<
     brightWhite: "#f8fafc",
   },
   light: {
-    background: "#fafafa",
+    background: "#ffffff",
     foreground: "#18181b",
     cursor: "#ea580c",
-    cursorAccent: "#fafafa",
+    cursorAccent: "#ffffff",
     selectionBackground: "#fed7aa",
     black: "#18181b",
     red: "#dc2626",
@@ -149,7 +149,11 @@ export class OxideRepl {
   }
 
   fit(): void {
-    this.fitAddon.fit();
+    try {
+      this.fitAddon.fit();
+    } catch {
+      // ignore transient zero-size container states during rapid panel drags
+    }
   }
 
   focus(): void {

@@ -57,9 +57,9 @@ const CLS_MAP = {
   result_pane: () => cx(resizablePanel(), sx(ui.pane, ui.resultPane)),
   repl_pane: () => cx(resizablePanel(), sx(ui.pane, ui.replPane)),
   splitter_v: () => cx(resizableHandle({ direction: "horizontal" }), sx(ui.splitterHitV)),
-  splitter_v_drag: () => cx(resizableHandle({ direction: "horizontal", dragging: true }), sx(ui.splitterHitV)),
+  splitter_v_drag: () => cx(resizableHandle({ direction: "horizontal", dragging: true }), sx(ui.splitterHitV, ui.splitterDragging)),
   splitter_h: () => cx(resizableHandle({ direction: "vertical" }), sx(ui.splitterHitH)),
-  splitter_h_drag: () => cx(resizableHandle({ direction: "vertical", dragging: true }), sx(ui.splitterHitH)),
+  splitter_h_drag: () => cx(resizableHandle({ direction: "vertical", dragging: true }), sx(ui.splitterHitH, ui.splitterDragging)),
   grip_v: () => resizableHandleGrip({ direction: "horizontal" }),
   grip_h: () => resizableHandleGrip({ direction: "vertical" }),
   pane_header: () => sx(ui.paneHeader),
@@ -134,7 +134,16 @@ export function example_id(i) { return EXAMPLES[i]?.id ?? "hello"; }
 export function example_label(i) { return EXAMPLES[i]?.label ?? ""; }
 export function example_desc(i) { return EXAMPLES[i]?.description ?? ""; }
 export function example_code(id) { return (EXAMPLES.find((e) => e.id === id) ?? EXAMPLES[0]).code; }
-export function default_code() { return EXAMPLES[0].code; }
+export function default_code() {
+  try {
+    const prefill = localStorage.getItem("oxide.playground.prefill");
+    if (prefill && prefill.trim()) {
+      localStorage.removeItem("oxide.playground.prefill");
+      return prefill;
+    }
+  } catch { /* ignore */ }
+  return EXAMPLES[0].code;
+}
 
 // WASM bindings (returns raw JSON strings decoded in Oxide)
 export function wasm_run(code) { return runtime ? JSON.stringify(runtime.run(String(code))) : "{}"; }
@@ -198,29 +207,96 @@ export function copy_text(text, onDone, onReset) {
   navigator.clipboard?.writeText?.(String(text)).then(() => { onDone(); setTimeout(() => onReset?.(), 1000); }).catch(() => {});
   return null;
 }
-export function start_drag_v(ev) {
-  const raw = ev?.raw;
-  const s = document.getElementById("splitter-v"), u = document.getElementById("upper-pane"), e = document.getElementById("editor-pane");
-  if (!raw || !s || !u || !e) return null;
-  raw.preventDefault();
-  s.setPointerCapture?.(raw.pointerId);
-  s.className = cls("splitter_v_drag");
-  const move = (m) => { const r = u.getBoundingClientRect(); splitVStyle = `flex-basis:${Math.min(80, Math.max(20, ((m.clientX - r.left) / r.width) * 100))}%`; e.style.cssText = splitVStyle; };
-  const up = () => { s.className = cls("splitter_v"); s.removeEventListener("pointermove", move); s.removeEventListener("pointerup", up); };
-  s.addEventListener("pointermove", move);
-  s.addEventListener("pointerup", up);
+let fitRaf = 0;
+function scheduleReplFit() {
+  if (fitRaf) return;
+  fitRaf = requestAnimationFrame(() => {
+    fitRaf = 0;
+    repl?.fit();
+  });
+}
+
+export function reset_split_v() {
+  splitVStyle = "";
+  const e = document.getElementById("editor-pane");
+  if (e) e.style.cssText = "";
   return null;
 }
+
+export function reset_split_h() {
+  splitHStyle = "";
+  const u = document.getElementById("upper-pane");
+  if (u) u.style.cssText = "";
+  scheduleReplFit();
+  return null;
+}
+
+export function start_drag_v(ev) {
+  const raw = ev?.raw;
+  const s = document.getElementById("splitter-v");
+  const u = document.getElementById("upper-pane");
+  const e = document.getElementById("editor-pane");
+  if (!raw || !s || !u || !e) return null;
+  raw.preventDefault?.();
+  try { s.setPointerCapture?.(raw.pointerId); } catch { /* ignore */ }
+  s.className = cls("splitter_v_drag");
+  const prevCursor = document.body.style.cursor;
+  const prevSelect = document.body.style.userSelect;
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+  const move = (m) => {
+    const r = u.getBoundingClientRect();
+    if (r.width <= 0) return;
+    const pct = Math.min(82, Math.max(18, ((m.clientX - r.left) / r.width) * 100));
+    splitVStyle = `flex:0 0 ${pct.toFixed(2)}%`;
+    e.style.cssText = splitVStyle;
+  };
+  const up = () => {
+    s.className = cls("splitter_v");
+    document.body.style.cursor = prevCursor;
+    document.body.style.userSelect = prevSelect;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+  return null;
+}
+
 export function start_drag_h(ev) {
   const raw = ev?.raw;
-  const s = document.getElementById("splitter-h"), u = document.getElementById("upper-pane"), w = document.getElementById("workspace");
+  const s = document.getElementById("splitter-h");
+  const u = document.getElementById("upper-pane");
+  const w = document.getElementById("workspace");
   if (!raw || !s || !u || !w) return null;
-  raw.preventDefault();
-  s.setPointerCapture?.(raw.pointerId);
+  raw.preventDefault?.();
+  try { s.setPointerCapture?.(raw.pointerId); } catch { /* ignore */ }
   s.className = cls("splitter_h_drag");
-  const move = (m) => { const r = w.getBoundingClientRect(); splitHStyle = `flex:0 0 ${Math.min(80, Math.max(25, ((m.clientY - r.top) / r.height) * 100))}%`; u.style.cssText = splitHStyle; repl?.fit(); };
-  const up = () => { s.className = cls("splitter_h"); s.removeEventListener("pointermove", move); s.removeEventListener("pointerup", up); repl?.fit(); };
-  s.addEventListener("pointermove", move);
-  s.addEventListener("pointerup", up);
+  const prevCursor = document.body.style.cursor;
+  const prevSelect = document.body.style.userSelect;
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  const move = (m) => {
+    const r = w.getBoundingClientRect();
+    if (r.height <= 0) return;
+    const pct = Math.min(82, Math.max(22, ((m.clientY - r.top) / r.height) * 100));
+    splitHStyle = `flex:0 0 ${pct.toFixed(2)}%`;
+    u.style.cssText = splitHStyle;
+    scheduleReplFit();
+  };
+  const up = () => {
+    s.className = cls("splitter_h");
+    document.body.style.cursor = prevCursor;
+    document.body.style.userSelect = prevSelect;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    scheduleReplFit();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
   return null;
 }
