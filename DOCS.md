@@ -158,7 +158,7 @@ provide try fail test where True False Nil
 ### Built-in Error & Web Types
 
 - **Error sum types:** `IoError(String)`, `ParseError(String)`, `HttpError(String)` (single-variant prelude types).
-- **Web/UI types:** `VNode`, `Html` (alias for `VNode`), `Element`, `Event`, `URL`, `URLSearchParams`, `Response`, `JsonValue`.
+- **Web/UI types:** `View` (alias for `VNode`), `VNode`, `Html` (alias for `VNode`), `Node` (opaque host node handle owned by a `Renderer`), `Element`, `Event`, `URL`, `URLSearchParams`, `Response`, `JsonValue`.
 
 ### Equality, Arithmetic & No Implicit Coercions
 
@@ -758,14 +758,79 @@ All standard modules are pure (no `needs`/`fails`) unless a callback passes effe
 | `map.keys` | `fn(Map(k, v)) -> List(k)` |
 | `map.values` | `fn(Map(k, v)) -> List(v)` |
 
-### `html`, `json`, `uri`
+### Renderer-less UI & Elm Model (`ui` + `Renderer`)
+
+Oxide borrows Ilha's `PaintOps` host seam and `@ilha/model`'s Elm-style architecture directly into the language. JSX produces a renderer-agnostic `View` tree (any lowercase tag, arbitrary attributes, `key`, `Fragment`, `ui.raw`), and all painting goes through the explicit `Renderer` effect:
+
+```gleam
+pub effect Renderer {
+  fn create_element(tag: String) -> Node
+  fn create_text(text: String) -> Node
+  fn set_attr(el: Node, name: String, value: String) -> Nil
+  fn remove_attr(el: Node, name: String) -> Nil
+  fn place_children(parent: Node, children: List(Node)) -> Nil
+  fn morph(parent: Node, children: List(Node), hydrate: Bool) -> Nil
+  fn bind_event(el: Node, name: String, handler: fn(Event) -> Nil) -> Nil
+  fn mount_root(target: String, children: List(Node)) -> Nil
+}
+```
+
+A single immutable Elm component works identically on Web DOM (`WebRenderer`), Canvas, Native Desktop/Mobile UI, SSR (`ui.render_to_string`), JSON scene trees (`ui.render_to_json`), `TestRenderer`, or any custom `provide { Renderer: { ... } }` provider:
+
+```gleam
+pub type Msg {
+  Increment
+  Decrement
+  Reset
+}
+
+pub fn update(count: Int, msg: Msg) -> Int {
+  case msg {
+    .Increment -> count + 1
+    .Decrement -> count - 1
+    .Reset -> 0
+  }
+}
+
+pub fn view(count: Int, send: fn(Msg) -> Nil) -> View {
+  <row gap={8} padding={12}>
+    <button key="dec" on_click={fn() -> Nil { send(.Decrement) }}>{"-"}</button>
+    <text key="val">{"Count: ${count}"}</text>
+    <button key="inc" on_click={fn() -> Nil { send(.Increment) }}>{"+"}</button>
+  </row>
+}
+
+// Mount in the browser (or swap in a Canvas/Native/TUI renderer):
+provide { Renderer: WebRenderer } {
+  ui.mount("#app", 0, update, view)
+}
+
+// Test deterministically with zero DOM:
+test "counter folds messages" {
+  assert ui.simulate_model(0, update, [.Increment, .Increment, .Reset, .Increment]) == 1
+  let v = ui.simulate(0, update, view, [.Increment, .Increment])
+  assert string.contains(ui.render_to_string(v), "Count: 2")
+}
+```
+
+`ui.mount` captures the active `Renderer` provider at mount time, so async event callbacks always repaint through the exact renderer (e.g., a custom Canvas or native UI bridge) that mounted the root.
+
+### `ui`, `html`, `json`, `uri`
 
 | Function | Signature |
 | --- | --- |
-| `html.text` | `fn(String) -> VNode` |
-| `html.none` | `fn() -> VNode` |
-| `html.fragment` | `fn(List(VNode)) -> VNode` |
-| `html.render_to_string` | `fn(VNode) -> String` |
+| `ui.text` / `html.text` | `fn(String) -> View` |
+| `ui.raw` | `fn(String) -> View` (trusted raw markup/payload) |
+| `ui.none` / `html.none` | `fn() -> View` |
+| `ui.fragment` / `html.fragment` | `fn(List(View)) -> View` |
+| `ui.element` | `fn(String, Map(String, String), List(View)) -> View` |
+| `ui.keyed` | `fn(String, View) -> View` |
+| `ui.render_to_string` / `html.render_to_string` | `fn(View) -> String` |
+| `ui.render_to_json` | `fn(View) -> String` (canonical scene tree JSON) |
+| `ui.paint` | `fn(String, View) -> Nil needs { Renderer }` |
+| `ui.mount` | `fn(String, m, fn(m, msg) -> m needs e fails err, fn(m, fn(msg) -> Nil) -> View) -> Nil needs { Renderer, e } fails err` |
+| `ui.simulate` | `fn(m, fn(m, msg) -> m needs e fails err, fn(m, fn(msg) -> Nil) -> View, List(msg)) -> View needs e fails err` |
+| `ui.simulate_model` | `fn(m, fn(m, msg) -> m needs e fails err, List(msg)) -> m needs e fails err` |
 | `json.parse` | `fn(String) -> Option(JsonValue)` |
 | `json.stringify` | `fn(JsonValue) -> String` |
 | `uri.encode_component` | `fn(String) -> String` |
@@ -789,6 +854,7 @@ All standard modules are pure (no `needs`/`fails`) unless a callback passes effe
 | `Navigator` | `user_agent`, `language`, `on_line`, `clipboard_write` | `FakeNavigator`, `FakeNavigator.new()` |
 | `Window` | `inner_width`, `inner_height`, `scroll_to`, `alert`, `confirm`, `prompt`, `set_timeout`, `clear_timeout`, `request_animation_frame` | `FakeWindow`, `FakeWindow.new()` |
 | `Fetch` | `get(url) -> Response fails { HttpError }`, `post_json(url, body) -> Response fails { HttpError }` | `FakeFetch`, `FakeFetch.fixed(status, body)` |
+| `Renderer` | `create_element(tag) -> Node`, `create_text(text) -> Node`, `set_attr(el, name, value)`, `remove_attr(el, name)`, `place_children(parent, children)`, `morph(parent, children, hydrate)`, `bind_event(el, name, handler)`, `mount_root(target, children)` | `WebRenderer`, `SsrRenderer`, `TestRenderer`, `JsonRenderer` |
 | `Web` | Umbrella capability for ambient `.d.ts` globals (`btoa`, `atob`, etc.) | `FakeWeb` |
 
 ---

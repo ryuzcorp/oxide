@@ -28,7 +28,7 @@ pub struct LoadedProgram {
 
 pub fn is_builtin_module_name(name: str) -> bool {
     name == "int" || name == "float" || name == "string" || name == "list" || name == "map" || name == "option"
-        || name == "html" || name == "json" || name == "uri"
+        || name == "ui" || name == "html" || name == "json" || name == "uri"
         || name == "location" || name == "document" || name == "local_storage" || name == "session_storage"
         || name == "history" || name == "navigator" || name == "window" || name == "fetch"
 }

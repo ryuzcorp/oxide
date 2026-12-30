@@ -701,3 +701,58 @@ pub fn test_dom(inp: HTMLInputElement) -> String needs { Web, Location } {
         assert checked.diagnostics.len() == 0
     }
 }
+
+test "renderer-less ui module: Renderer effect, Elm simulate, JSON scene tree, and custom renderer" {
+    // Calling `ui.paint` without `needs { Renderer }` must emit E0402
+    let missing_r = check_src(r##"
+pub fn draw() -> Nil {
+  ui.paint("#app", <box><text>{"hi"}</text></box>)
+}
+"##)
+    assert missing_r.diagnostics.len() == 1
+    assert missing_r.diagnostics[0].code == "E0402"
+    assert missing_r.diagnostics[0].message.contains("Renderer")
+
+    provide { std.sys.Host } {
+        let clean_src = r##"
+pub type Msg {
+  Inc
+  Reset
+}
+pub fn update(n: Int, m: Msg) -> Int {
+  case m {
+    .Inc -> n + 1
+    .Reset -> 0
+  }
+}
+pub fn view(n: Int, send: fn(Msg) -> Nil) -> View {
+  <column gap={4}>
+    <button key="b1" on_press={fn() -> Nil { send(.Inc) }}>{"Count: ${n}"}</button>
+    {ui.keyed("raw1", ui.raw("<b>raw</b>"))}
+  </column>
+}
+pub fn main() -> Nil needs { Console } {
+  let m = ui.simulate_model(0, update, [.Inc, .Inc, .Reset, .Inc])
+  let v = ui.simulate(0, update, view, [.Inc, .Inc])
+  Console.print("${m}")
+  Console.print(ui.render_to_string(v))
+  Console.print(ui.render_to_json(v))
+  provide { Renderer: TestRenderer } {
+    ui.mount("#root", 0, update, view)
+  }
+  provide { Renderer: JsonRenderer } {
+    ui.paint("#native", <rect fill="blue">{"ok"}</rect>)
+  }
+}
+"##
+        let (out, stdout, _, _) = run_src(clean_src)
+        assert out is .Ok(_)
+        assert stdout.len() == 3
+        assert stdout[0] == "1"
+        assert stdout[1] == "<column gap=\"4\"><button>Count: 2</button><b>raw</b></column>"
+        assert stdout[2].contains("\"tag\":\"column\"")
+        assert stdout[2].contains("\"key\":\"b1\"")
+        assert stdout[2].contains("\"events\":[\"on_press\"]")
+        assert stdout[2].contains("\"type\":\"keyed\",\"key\":\"raw1\"")
+    }
+}

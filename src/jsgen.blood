@@ -92,6 +92,7 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     }
     if (v.$map) return `Map(size=${v.entries.length})`;
     if (v.$vnode) return renderToString(v);
+    if (v.$rnode) return v.$rnode.isText ? v.$rnode.text : `<${v.$rnode.tag}>`;
     if (v instanceof URL) return v.href;
     if (v instanceof URLSearchParams) return v.toString();
     if (v.$resp) return `Response(status=${v.status})`;
@@ -146,10 +147,12 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
   const renderToString = (v) => {
     if (!v || !v.$vnode || v.kind === "none") return "";
     if (v.kind === "text") return escHtml(v.text);
+    if (v.kind === "raw") return String(v.raw);
+    if (v.kind === "keyed") return renderToString(v.child);
     if (v.kind === "fragment") return v.children.map(renderToString).join("");
     let s = `<${v.tag}`;
     for (const [rawK, val] of v.attrs) {
-      if (isEventAttr(rawK)) continue;
+      if (rawK === "key" || isEventAttr(rawK)) continue;
       const k = normAttrName(rawK);
       if (val === true) s += ` ${k}`;
       else if (val === false || val == null) continue;
@@ -161,6 +164,126 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     if (VOID_TAGS.has(v.tag)) return s;
     for (const c of v.children) s += renderToString(c);
     return s + `</${v.tag}>`;
+  };
+  const renderToJson = (v) => {
+    if (!v || !v.$vnode || v.kind === "none") return { type: "none" };
+    if (v.kind === "text") return { type: "text", text: String(v.text) };
+    if (v.kind === "raw") return { type: "raw", raw: String(v.raw) };
+    if (v.kind === "keyed") return { type: "keyed", key: String(v.key), child: renderToJson(v.child) };
+    if (v.kind === "fragment") return { type: "fragment", children: v.children.map(renderToJson) };
+    let key = null;
+    const attrs = {};
+    const events = [];
+    for (const [k, val] of v.attrs) {
+      if (k === "key") { key = fmt(val); continue; }
+      if (isEventAttr(k)) { events.push(k); continue; }
+      if (val === true || val === false || typeof val === "number") attrs[k] = val;
+      else if (val == null) attrs[k] = null;
+      else if (val && val.$tag === "Some") attrs[k] = fmt(val.$a[0]);
+      else if (val && val.$tag === "None") attrs[k] = null;
+      else attrs[k] = fmt(val);
+    }
+    return { type: "element", tag: v.tag, key, attrs, events, children: v.children.map(renderToJson) };
+  };
+  const currentRenderer = () => {
+    for (let i = providers.length - 1; i >= 0; i--) {
+      if (providers[i][0] === "Renderer") return providers[i][1];
+    }
+    return host.Renderer;
+  };
+  const materializeWith = (renderer, v, out = []) => {
+    if (!v || !v.$vnode || v.kind === "none") return out;
+    if (v.kind === "text") {
+      out.push(renderer.create_text(String(v.text)));
+      return out;
+    }
+    if (v.kind === "raw") {
+      out.push(renderer.create_text(String(v.raw)));
+      return out;
+    }
+    if (v.kind === "keyed") {
+      const sub = materializeWith(renderer, v.child, []);
+      for (const n of sub) {
+        renderer.set_attr(n, "key", String(v.key));
+        out.push(n);
+      }
+      return out;
+    }
+    if (v.kind === "fragment") {
+      for (const c of v.children) materializeWith(renderer, c, out);
+      return out;
+    }
+    const el = renderer.create_element(v.tag);
+    for (const [k, val] of v.attrs) {
+      if (isEventAttr(k)) {
+        renderer.bind_event(el, k, val);
+      } else if (val === false || val == null || (val && val.$tag === "None")) {
+        continue;
+      } else if (val === true) {
+        renderer.set_attr(el, k, "true");
+      } else if (val && val.$tag === "Some") {
+        renderer.set_attr(el, k, fmt(val.$a[0]));
+      } else {
+        renderer.set_attr(el, k, fmt(val));
+      }
+    }
+    const kids = [];
+    for (const c of v.children) materializeWith(renderer, c, kids);
+    renderer.place_children(el, listFromArray(kids));
+    out.push(el);
+    return out;
+  };
+  const materializeView = (v, out = []) => materializeWith(currentRenderer(), v, out);
+  const morphDomChildren = (parent, nextNodes) => {
+    const existing = Array.from(parent.childNodes);
+    const keyed = new Map();
+    for (const old of existing) {
+      const k = old?.getAttribute?.("data-ox-key") ?? old?.getAttribute?.("key");
+      if (k != null) keyed.set(k, old);
+    }
+    for (let i = 0; i < nextNodes.length; i++) {
+      const next = nextNodes[i];
+      const nextKey = next?.getAttribute?.("data-ox-key") ?? next?.getAttribute?.("key");
+      const cur = parent.childNodes[i];
+      if (nextKey != null && keyed.has(nextKey)) {
+        const match = keyed.get(nextKey);
+        if (match !== cur) parent.insertBefore(match, cur ?? null);
+        if (match.nodeType === 1 && next.nodeType === 1) {
+          for (const a of Array.from(next.attributes)) {
+            if (match.getAttribute(a.name) !== a.value) match.setAttribute(a.name, a.value);
+          }
+          for (const a of Array.from(match.attributes)) {
+            if (!next.hasAttribute(a.name)) match.removeAttribute(a.name);
+          }
+          morphDomChildren(match, Array.from(next.childNodes));
+        }
+        keyed.delete(nextKey);
+      } else if (cur && cur.nodeType === 3 && next.nodeType === 3) {
+        if (cur.textContent !== next.textContent) cur.textContent = next.textContent;
+      } else if (cur && cur.nodeType === 1 && next.nodeType === 1 && cur.tagName === next.tagName) {
+        for (const a of Array.from(next.attributes)) {
+          if (cur.getAttribute(a.name) !== a.value) cur.setAttribute(a.name, a.value);
+        }
+        for (const a of Array.from(cur.attributes)) {
+          if (!next.hasAttribute(a.name)) cur.removeAttribute(a.name);
+        }
+        if (next.__oxEvs) {
+          if (cur.__oxEvs) {
+            for (const [ev, fn] of cur.__oxEvs) cur.removeEventListener(ev, fn);
+          }
+          cur.__oxEvs = next.__oxEvs;
+          for (const [ev, fn] of cur.__oxEvs) cur.addEventListener(ev, fn);
+        }
+        morphDomChildren(cur, Array.from(next.childNodes));
+      } else if (cur) {
+        parent.replaceChild(next, cur);
+      } else {
+        parent.appendChild(next);
+      }
+    }
+    while (parent.childNodes.length > nextNodes.length) {
+      parent.removeChild(parent.lastChild);
+    }
   };
   const wrapEvent = (ev) => ({
     $event: true,
@@ -415,6 +538,49 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
     "html.none": () => ({ $vnode: true, kind: "none" }),
     "html.fragment": (xs) => h("#fragment", [], xs),
     "html.render_to_string": (v) => renderToString(v),
+    "ui.text": (s) => ({ $vnode: true, kind: "text", text: String(s) }),
+    "ui.raw": (s) => ({ $vnode: true, kind: "raw", raw: String(s) }),
+    "ui.none": () => ({ $vnode: true, kind: "none" }),
+    "ui.fragment": (xs) => h("#fragment", [], xs),
+    "ui.element": (tag, attrsMap, children) => {
+      const attrs = attrsMap?.$map ? attrsMap.entries.map(([k, v]) => [fmt(k), v]) : [];
+      return h(String(tag), attrs, children);
+    },
+    "ui.keyed": (key, child) => ({ $vnode: true, kind: "keyed", key: String(key), child }),
+    "ui.render_to_string": (v) => renderToString(v),
+    "ui.render_to_json": (v) => JSON.stringify(renderToJson(v)),
+    "ui.paint": (target, v) => {
+      const nodes = materializeView(v, []);
+      perform("Renderer", "mount_root", [String(target), listFromArray(nodes)]);
+      return null;
+    },
+    "ui.mount": (target, init, update, view) => {
+      const renderer = currentRenderer();
+      let model = init;
+      const send = (msg) => {
+        model = update(model, msg);
+        const nodes = materializeWith(renderer, view(model, send), []);
+        renderer.mount_root(String(target), listFromArray(nodes));
+        return null;
+      };
+      const initialNodes = materializeWith(renderer, view(model, send), []);
+      renderer.mount_root(String(target), listFromArray(initialNodes));
+      return null;
+    },
+    "ui.simulate_model": (init, update, msgs) => {
+      let model = init;
+      for (const msg of listToArray(msgs)) model = update(model, msg);
+      return model;
+    },
+    "ui.simulate": (init, update, view, msgs) => {
+      let model = init;
+      for (const msg of listToArray(msgs)) model = update(model, msg);
+      return view(model, () => null);
+    },
+    "WebRenderer.new": () => makeMock("WebRenderer", null),
+    "SsrRenderer.new": () => makeMock("SsrRenderer", null),
+    "TestRenderer.new": () => makeMock("TestRenderer", null),
+    "JsonRenderer.new": () => makeMock("JsonRenderer", null),
     "json.parse": (s) => { try { return Some(jsToJsonVal(JSON.parse(s))); } catch { return None; } },
     "json.stringify": (v) => JSON.stringify(jsonValToJs(v)),
     "uri.encode_component": (s) => encodeURIComponent(s),
@@ -503,6 +669,76 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
       const st = data?.status ?? 200, bd = data?.body ?? "";
       const mk = (u) => ({ $resp: true, status: st, status_text: st === 200 ? "OK" : `HTTP ${st}`, ok: st >= 200 && st < 300, url: u, body: bd, headers: {} });
       return { get: mk, post_json: mk };
+    }
+    if (kind === "WebRenderer") {
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      return {
+        create_element: (tag) => {
+          if (typeof document === "undefined") return { $rnode: true, isText: false, tag, attrs: {}, children: [], events: [] };
+          return tag === "svg" ? document.createElementNS(SVG_NS, "svg") : document.createElement(tag);
+        },
+        create_text: (txt) => (typeof document === "undefined" ? { $rnode: true, isText: true, tag: "#text", text: String(txt) } : document.createTextNode(String(txt))),
+        set_attr: (el, k, v) => {
+          if (el?.$rnode) { el.attrs[k] = String(v); return null; }
+          if (!el?.setAttribute) return null;
+          if (k === "key") { el.setAttribute("data-ox-key", String(v)); return null; }
+          const attr = normAttrName(k);
+          if (v === "true" && (attr === "disabled" || attr === "checked" || attr === "selected" || attr === "readonly")) {
+            el.setAttribute(attr, ""); if (attr in el) el[attr] = true;
+          } else {
+            el.setAttribute(attr, String(v)); if (attr === "value") el.value = String(v);
+          }
+          return null;
+        },
+        remove_attr: (el, k) => {
+          if (el?.$rnode) { delete el.attrs[k]; return null; }
+          el?.removeAttribute?.(normAttrName(k));
+          return null;
+        },
+        place_children: (parent, children) => {
+          const arr = listToArray(children);
+          if (parent?.$rnode) { parent.children = arr; return null; }
+          parent?.replaceChildren?.(...arr);
+          return null;
+        },
+        morph: (parent, children) => {
+          const arr = listToArray(children);
+          if (parent?.$rnode) { parent.children = arr; return null; }
+          if (parent) morphDomChildren(parent, arr);
+          return null;
+        },
+        bind_event: (el, name, handler) => {
+          if (el?.$rnode) { el.events.push([name, handler]); return null; }
+          if (el?.addEventListener && typeof handler === "function") {
+            const evName = eventNameOf(name);
+            const wrapped = (ev) => handler(wrapEvent(ev));
+            el.__oxEvs = el.__oxEvs || [];
+            el.__oxEvs.push([evName, wrapped]);
+            el.addEventListener(evName, wrapped);
+          }
+          return null;
+        },
+        mount_root: (target, children) => {
+          const arr = listToArray(children);
+          if (typeof document !== "undefined") {
+            const root = document.querySelector(target);
+            if (root) morphDomChildren(root, arr);
+          }
+          return null;
+        },
+      };
+    }
+    if (kind === "TestRenderer" || kind === "SsrRenderer" || kind === "JsonRenderer") {
+      return {
+        create_element: (tag) => ({ $rnode: true, isText: false, tag: String(tag), attrs: {}, children: [], events: [] }),
+        create_text: (txt) => ({ $rnode: true, isText: true, tag: "#text", text: String(txt) }),
+        set_attr: (el, k, v) => { if (el?.$rnode) el.attrs[k] = String(v); return null; },
+        remove_attr: (el, k) => { if (el?.$rnode) delete el.attrs[k]; return null; },
+        place_children: (parent, children) => { if (parent?.$rnode) parent.children = listToArray(children); return null; },
+        morph: (parent, children) => { if (parent?.$rnode) parent.children = listToArray(children); return null; },
+        bind_event: (el, name, handler) => { if (el?.$rnode) el.events.push([name, handler]); return null; },
+        mount_root: () => null,
+      };
     }
     return {};
   }
@@ -600,6 +836,7 @@ const __ox = (globalThis.__OXIDE_RT__ ??= (() => {
       clear_timeout: (id) => { globalThis.clearTimeout(id); return null; },
       request_animation_frame: (cb) => Number((globalThis.requestAnimationFrame ?? ((f) => setTimeout(() => f(performance.now()), 16)))(cb)),
     },
+    Renderer: makeMock("TestRenderer", null),
   };
 
   const perform = (eff, op, args) => {

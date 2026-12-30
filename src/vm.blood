@@ -20,6 +20,7 @@ pub enum Value {
     Response(u32),
     DomElement(u32),
     DomEvent(u32),
+    RenderNode(u32),
 }
 
 @derive(Copy)
@@ -100,6 +101,20 @@ pub enum HandlerObj {
         status: i64,
         body: str,
     },
+    HostRenderer {
+        kind: str,
+        last_target: str,
+        root_children: Vec<u32>,
+    },
+}
+
+pub struct RenderNodeObj {
+    pub is_text: bool,
+    pub tag: str,
+    pub text: str,
+    pub attrs: Map<str, str>,
+    pub children: Vec<u32>,
+    pub events: Vec<str>,
 }
 
 priv struct CallFrame {
@@ -157,6 +172,7 @@ pub struct Vm {
     pub responses: Vec<ResponseObj>,
     pub dom_elements: Vec<DomElemObj>,
     pub dom_events: Vec<DomEventObj>,
+    pub render_nodes: Vec<RenderNodeObj>,
     pub builtin_names: Vec<str>,
     builtin_name_ids: Map<str, u32>,
 
@@ -187,6 +203,7 @@ pub fn Vm.new(move program: BytecodeProgram, move script_args: Vec<str>, capture
         responses: [],
         dom_elements: [],
         dom_events: [],
+        render_nodes: [],
         builtin_names: [],
         builtin_name_ids: Map.new<str, u32>(),
         stack: [],
@@ -306,6 +323,9 @@ priv fn Vm.alloc_builtin_mock(mut vm: Vm, name: str) -> Value {
     }
     if name == "FakeFetch" {
         return vm.alloc_handler(.FakeFetch { status: 200, body: "" })
+    }
+    if name == "WebRenderer" || name == "SsrRenderer" || name == "TestRenderer" || name == "JsonRenderer" {
+        return vm.alloc_handler(.HostRenderer { kind: name.clone(), last_target: "", root_children: [] })
     }
     vm.alloc_handler(.User { ops: Map.new<str, Value>() })
 }
@@ -481,6 +501,10 @@ pub fn Vm.format_value(vm: Vm, val: Value) -> str {
         .UrlParams(pid) => format_query_pairs(vm.url_params[pid.to_u64()].pairs),
         .Response(rid) => "Response(status=${vm.responses[rid.to_u64()].status})",
         .DomElement(eid) => "<${vm.dom_elements[eid.to_u64()].tag}>",
+        .RenderNode(rid) => {
+            let rn = vm.render_nodes[rid.to_u64()]
+            if rn.is_text { rn.text.clone() } else { "<${rn.tag}>" }
+        },
         .DomEvent(evid) => "Event(${vm.dom_events[evid.to_u64()].event_type})",
         .Closure(_) => "<fn>",
         .FnRef(_) => "<fn>",
@@ -1247,10 +1271,75 @@ priv fn Vm.exec_builtin(
         return web_out
     }
 
+    // Renderer-less UI runtime built-ins requiring `invoke_reentrant` / `perform_effect`
+    if name == "ui.paint" {
+        if (args[0] is .Str(ts)) && (args[1] is .VNode(vid)) {
+            let target = vm.get_str(ts)
+            return vm.ui_paint_vnode(target, vid)
+        }
+    }
+    if name == "ui.simulate_model" {
+        if args.len() == 3 && (args[2] is .List(lid)) {
+            let cur_model = args[0]
+            let update_fn = args[1]
+            let msgs = vm.list_to_vec(lid)
+            for i in 0..msgs.len() {
+                match vm.invoke_reentrant(update_fn, [cur_model, msgs[i]]) {
+                    .Done(next_m) => { cur_model = next_m },
+                    .Failed(e) => return .Failed(e),
+                    .Trapped(msg) => return .Trapped(msg.clone()),
+                    .Continue => {},
+                }
+            }
+            return .Done(cur_model)
+        }
+    }
+    if name == "ui.simulate" {
+        if args.len() == 4 && (args[3] is .List(lid)) {
+            let cur_model = args[0]
+            let update_fn = args[1]
+            let view_fn = args[2]
+            let msgs = vm.list_to_vec(lid)
+            for i in 0..msgs.len() {
+                match vm.invoke_reentrant(update_fn, [cur_model, msgs[i]]) {
+                    .Done(next_m) => { cur_model = next_m },
+                    .Failed(e) => return .Failed(e),
+                    .Trapped(msg) => return .Trapped(msg.clone()),
+                    .Continue => {},
+                }
+            }
+            let noop_send = vm.intern_builtin("ui.__noop")
+            return vm.invoke_reentrant(view_fn, [cur_model, noop_send])
+        }
+    }
+    if name == "ui.mount" {
+        if args.len() == 4 && (args[0] is .Str(ts)) {
+            let target = vm.get_str(ts)
+            let init_model = args[1]
+            let view_fn = args[3]
+            let noop_send = vm.intern_builtin("ui.__noop")
+            return match vm.invoke_reentrant(view_fn, [init_model, noop_send]) {
+                .Done(v) => {
+                    if v is .VNode(vid) {
+                        vm.ui_paint_vnode(target, vid)
+                    } else {
+                        .Done(.Nil)
+                    }
+                },
+                .Failed(e) => .Failed(e),
+                .Trapped(msg) => .Trapped(msg.clone()),
+                .Continue => .Done(.Nil),
+            }
+        }
+    }
+    if name == "ui.__noop" {
+        return .Done(.Nil)
+    }
+
     .Trapped("Unknown builtin function '${name}'")
 }
 
-priv fn Vm.perform_effect(
+pub fn Vm.perform_effect(
     mut vm: Vm,
     effect_name: str,
     op_name: str,
@@ -1606,6 +1695,13 @@ priv fn Vm.perform_effect(
                 },
                 .Err(msg) => .Failed(vm.make_http_error(msg)),
             }
+        }
+    }
+
+    if effect_name == "Renderer" {
+        let mock_val = vm.alloc_builtin_mock("TestRenderer")
+        if mock_val is .Handler(hid) {
+            return vm.perform_web_mock(hid.to_u64(), effect_name, op_name, args)
         }
     }
 

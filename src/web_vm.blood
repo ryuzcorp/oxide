@@ -8,6 +8,8 @@ pub struct VNodeAttr {
 pub enum VNodeObj {
     None,
     Text(str),
+    Raw(str),
+    Keyed { key: str, child: u32 },
     Fragment(Vec<u32>),
     Element {
         tag: str,
@@ -368,6 +370,8 @@ pub fn Vm.render_vnode_html(vm: Vm, vid: u32) -> str {
     match vm.vnodes[idx] {
         .None => "",
         .Text(t) => escape_html_text(t),
+        .Raw(raw) => raw.clone(),
+        .Keyed { child, .. } => vm.render_vnode_html(child),
         .Fragment(children) => {
             let out = ""
             for i in 0..children.len() {
@@ -386,7 +390,9 @@ pub fn Vm.render_vnode_html(vm: Vm, vid: u32) -> str {
             let out = "<${tag}"
             for i in 0..attrs.len() {
                 let aname = attrs[i].name
-                if aname.starts_with("on_") || aname.starts_with("on-") {
+                if aname == "key" || aname.starts_with("on_") || aname.starts_with("on-")
+                    || (aname.starts_with("on") && aname.len() > 2 && aname.byte(2) >= 'A' && aname.byte(2) <= 'Z')
+                {
                     continue
                 }
                 let aval = attrs[i].val
@@ -922,19 +928,26 @@ pub fn Vm.exec_web_builtin(mut vm: Vm, name: str, args: [Value]) -> Option<StepO
         }
     }
 
-    // html.*
-    if name == "html.text" {
+    // html.* & ui.* pure constructors / serializers
+    if name == "html.text" || name == "ui.text" {
         if args[0] is .Str(sid) {
             let s = vm.get_str(sid)
             let vid = vm.alloc_vnode(.Text(s))
             return .Some(.Done(.VNode(vid)))
         }
     }
-    if name == "html.none" {
+    if name == "ui.raw" {
+        if args[0] is .Str(sid) {
+            let s = vm.get_str(sid)
+            let vid = vm.alloc_vnode(.Raw(s))
+            return .Some(.Done(.VNode(vid)))
+        }
+    }
+    if name == "html.none" || name == "ui.none" {
         let vid = vm.alloc_vnode(.None)
         return .Some(.Done(.VNode(vid)))
     }
-    if name == "html.fragment" {
+    if name == "html.fragment" || name == "ui.fragment" {
         if args[0] is .List(lid) {
             let items = vm.list_to_vec(lid)
             let cids: Vec<u32> = []
@@ -945,11 +958,54 @@ pub fn Vm.exec_web_builtin(mut vm: Vm, name: str, args: [Value]) -> Option<StepO
             return .Some(.Done(.VNode(vid)))
         }
     }
-    if name == "html.render_to_string" {
+    if name == "ui.element" {
+        if (args[0] is .Str(ts)) && (args[1] is .Map(mid)) && (args[2] is .List(lid)) {
+            let tag = vm.get_str(ts)
+            let entries = vm.maps[mid.to_u64()].entries.clone()
+            let attrs: Vec<VNodeAttr> = []
+            for i in 0..entries.len() {
+                let k = vm.format_value(entries[i].key)
+                attrs.push(VNodeAttr { name: k, val: entries[i].val })
+            }
+            let items = vm.list_to_vec(lid)
+            let cids: Vec<u32> = []
+            for i in 0..items.len() {
+                vm.normalize_vnode_child_into(items[i], mut cids)
+            }
+            let vid = vm.alloc_vnode(.Element { tag, attrs, children: cids })
+            return .Some(.Done(.VNode(vid)))
+        }
+    }
+    if name == "ui.keyed" {
+        if (args[0] is .Str(ks)) && (args[1] is .VNode(child_id)) {
+            let k = vm.get_str(ks)
+            let vid = vm.alloc_vnode(.Keyed { key: k, child: child_id })
+            return .Some(.Done(.VNode(vid)))
+        }
+    }
+    if name == "html.render_to_string" || name == "ui.render_to_string" {
         if args[0] is .VNode(vid) {
             let html_s = vm.render_vnode_html(vid)
             return .Some(.Done(vm.alloc_str(html_s)))
         }
+    }
+    if name == "ui.render_to_json" {
+        if args[0] is .VNode(vid) {
+            let js = vm.render_vnode_json(vid)
+            return .Some(.Done(vm.alloc_str(js)))
+        }
+    }
+    if name == "WebRenderer.new" {
+        return .Some(.Done(vm.alloc_handler(.HostRenderer { kind: "WebRenderer", last_target: "", root_children: [] })))
+    }
+    if name == "SsrRenderer.new" {
+        return .Some(.Done(vm.alloc_handler(.HostRenderer { kind: "SsrRenderer", last_target: "", root_children: [] })))
+    }
+    if name == "TestRenderer.new" {
+        return .Some(.Done(vm.alloc_handler(.HostRenderer { kind: "TestRenderer", last_target: "", root_children: [] })))
+    }
+    if name == "JsonRenderer.new" {
+        return .Some(.Done(vm.alloc_handler(.HostRenderer { kind: "JsonRenderer", last_target: "", root_children: [] })))
     }
 
     // json.*
@@ -1288,6 +1344,301 @@ pub fn Vm.perform_web_mock(mut vm: Vm, hid: u64, effect_name: str, op_name: str,
             }
             .Trapped("Unsupported Fetch op '${op_name}'")
         },
+        .HostRenderer { kind, last_target, root_children } => {
+            if op_name == "create_element" {
+                let tag = if args.len() > 0 { vm.format_value(args[0]) } else { "div" }
+                let id = vm.render_nodes.len().to_u32()
+                vm.render_nodes.push(RenderNodeObj {
+                    is_text: false,
+                    tag,
+                    text: "",
+                    attrs: Map.new<str, str>(),
+                    children: [],
+                    events: [],
+                })
+                return .Done(.RenderNode(id))
+            }
+            if op_name == "create_text" {
+                let txt = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+                let id = vm.render_nodes.len().to_u32()
+                vm.render_nodes.push(RenderNodeObj {
+                    is_text: true,
+                    tag: "#text",
+                    text: txt,
+                    attrs: Map.new<str, str>(),
+                    children: [],
+                    events: [],
+                })
+                return .Done(.RenderNode(id))
+            }
+            if op_name == "set_attr" {
+                if args.len() >= 3 && (args[0] is .RenderNode(nid)) {
+                    let k = vm.format_value(args[1])
+                    let v = vm.format_value(args[2])
+                    let idx = nid.to_u64()
+                    if idx < vm.render_nodes.len() {
+                        vm.render_nodes[idx].attrs.insert(k, v)
+                    }
+                }
+                return .Done(.Nil)
+            }
+            if op_name == "remove_attr" {
+                if args.len() >= 2 && (args[0] is .RenderNode(nid)) {
+                    let k = vm.format_value(args[1])
+                    let idx = nid.to_u64()
+                    if idx < vm.render_nodes.len() {
+                        let _ = vm.render_nodes[idx].attrs.remove(k)
+                    }
+                }
+                return .Done(.Nil)
+            }
+            if op_name == "place_children" || op_name == "morph" {
+                if args.len() >= 2 && (args[0] is .RenderNode(pid)) && (args[1] is .List(lid)) {
+                    let cvals = vm.list_to_vec(lid)
+                    let cids: Vec<u32> = []
+                    for i in 0..cvals.len() {
+                        if cvals[i] is .RenderNode(cid) {
+                            cids.push(cid)
+                        }
+                    }
+                    let idx = pid.to_u64()
+                    if idx < vm.render_nodes.len() {
+                        vm.render_nodes[idx].children = cids
+                    }
+                }
+                return .Done(.Nil)
+            }
+            if op_name == "bind_event" {
+                if args.len() >= 2 && (args[0] is .RenderNode(nid)) {
+                    let ename = vm.format_value(args[1])
+                    let idx = nid.to_u64()
+                    if idx < vm.render_nodes.len() {
+                        vm.render_nodes[idx].events.push(ename)
+                    }
+                }
+                return .Done(.Nil)
+            }
+            if op_name == "mount_root" {
+                let target = if args.len() > 0 { vm.format_value(args[0]) } else { "" }
+                let cids: Vec<u32> = []
+                if args.len() > 1 && (args[1] is .List(lid)) {
+                    let cvals = vm.list_to_vec(lid)
+                    for i in 0..cvals.len() {
+                        if cvals[i] is .RenderNode(cid) {
+                            cids.push(cid)
+                        }
+                    }
+                }
+                let _ = last_target
+                let _ = root_children
+                vm.handlers[hid] = .HostRenderer { kind, last_target: target, root_children: cids }
+                return .Done(.Nil)
+            }
+            .Trapped("Unsupported Renderer op '${op_name}'")
+        },
         _ => .Trapped("No mock implementation for '${effect_name}.${op_name}'"),
+    }
+}
+
+priv fn is_ui_event_attr_name(aname: str) -> bool {
+    aname.starts_with("on_") || aname.starts_with("on-")
+        || (aname.starts_with("on") && aname.len() > 2 && aname.byte(2) >= 'A' && aname.byte(2) <= 'Z')
+}
+
+pub fn Vm.render_vnode_json(vm: Vm, vid: u32) -> str {
+    let idx = vid.to_u64()
+    if idx >= vm.vnodes.len() {
+        return "null"
+    }
+    match vm.vnodes[idx] {
+        .None => "{\"type\":\"none\"}",
+        .Text(t) => "{\"type\":\"text\",\"text\":${std.json.encode<str>(t)}}",
+        .Raw(r) => "{\"type\":\"raw\",\"raw\":${std.json.encode<str>(r)}}",
+        .Keyed { key, child } => "{\"type\":\"keyed\",\"key\":${std.json.encode<str>(key)},\"child\":${vm.render_vnode_json(child)}}",
+        .Fragment(children) => {
+            let out = "{\"type\":\"fragment\",\"children\":["
+            for i in 0..children.len() {
+                if i > 0 { out.push(",") }
+                out.push(vm.render_vnode_json(children[i]))
+            }
+            out.push("]}")
+            out
+        },
+        .Element { tag, attrs, children } => {
+            let key_json = "null"
+            let attrs_out = "{"
+            let attrs_n: u64 = 0
+            let evs_out = "["
+            let evs_n: u64 = 0
+            for i in 0..attrs.len() {
+                let aname = attrs[i].name
+                let aval = attrs[i].val
+                if aname == "key" {
+                    key_json = std.json.encode<str>(vm.format_value(aval))
+                    continue
+                }
+                if is_ui_event_attr_name(aname) {
+                    if evs_n > 0 { evs_out.push(",") }
+                    evs_out.push(std.json.encode<str>(aname))
+                    evs_n = evs_n + 1
+                    continue
+                }
+                if attrs_n > 0 { attrs_out.push(",") }
+                attrs_out.push("${std.json.encode<str>(aname)}:")
+                match aval {
+                    .Bool(true) => attrs_out.push("true"),
+                    .Bool(false) => attrs_out.push("false"),
+                    .Int(n) => attrs_out.push("${n}"),
+                    .Float(f) => attrs_out.push("${f}"),
+                    .Nil => attrs_out.push("null"),
+                    .Variant(var_id) => {
+                        let vtag = vm.variants[var_id.to_u64()].tag_id
+                        if vtag == 0 && vm.variants[var_id.to_u64()].fields.len() == 1 {
+                            let inner = vm.variants[var_id.to_u64()].fields[0]
+                            attrs_out.push(std.json.encode<str>(vm.format_value(inner)))
+                        } else {
+                            attrs_out.push("null")
+                        }
+                    },
+                    other => attrs_out.push(std.json.encode<str>(vm.format_value(other))),
+                }
+                attrs_n = attrs_n + 1
+            }
+            attrs_out.push("}")
+            evs_out.push("]")
+            let ch_out = "["
+            for i in 0..children.len() {
+                if i > 0 { ch_out.push(",") }
+                ch_out.push(vm.render_vnode_json(children[i]))
+            }
+            ch_out.push("]")
+            "{\"type\":\"element\",\"tag\":${std.json.encode<str>(tag)},\"key\":${key_json},\"attrs\":${attrs_out},\"events\":${evs_out},\"children\":${ch_out}}"
+        },
+    }
+}
+
+priv fn Vm.materialize_vnode_into_renderer(
+    mut vm: Vm,
+    vid: u32,
+    mut out_nodes: Vec<Value>,
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let idx = vid.to_u64()
+    if idx >= vm.vnodes.len() {
+        return .Done(.Nil)
+    }
+    let node_obj = vm.vnodes[idx].clone()
+    match node_obj {
+        .None => .Done(.Nil),
+        .Text(t) => {
+            let tv = vm.alloc_str(t)
+            match vm.perform_effect("Renderer", "create_text", [tv]) {
+                .Done(n) => { out_nodes.push(n); .Done(.Nil) },
+                other => other,
+            }
+        },
+        .Raw(r) => {
+            let rv = vm.alloc_str(r)
+            match vm.perform_effect("Renderer", "create_text", [rv]) {
+                .Done(n) => { out_nodes.push(n); .Done(.Nil) },
+                other => other,
+            }
+        },
+        .Keyed { key, child } => {
+            let child_nodes: Vec<Value> = []
+            match vm.materialize_vnode_into_renderer(child, mut child_nodes) {
+                .Done(_) => {
+                    let kv = vm.alloc_str("key")
+                    let vv = vm.alloc_str(key)
+                    for i in 0..child_nodes.len() {
+                        let _ = vm.perform_effect("Renderer", "set_attr", [child_nodes[i], kv, vv])
+                        out_nodes.push(child_nodes[i])
+                    }
+                    .Done(.Nil)
+                },
+                other => other,
+            }
+        },
+        .Fragment(children) => {
+            for i in 0..children.len() {
+                match vm.materialize_vnode_into_renderer(children[i], mut out_nodes) {
+                    .Done(_) => {},
+                    other => return other,
+                }
+            }
+            .Done(.Nil)
+        },
+        .Element { tag, attrs, children } => {
+            let tag_v = vm.alloc_str(tag)
+            let el_node: Value = match vm.perform_effect("Renderer", "create_element", [tag_v]) {
+                .Done(n) => n,
+                other => return other,
+            }
+            for i in 0..attrs.len() {
+                let aname = attrs[i].name
+                let aval = attrs[i].val
+                if is_ui_event_attr_name(aname) {
+                    let ev_v = vm.alloc_str(aname)
+                    match vm.perform_effect("Renderer", "bind_event", [el_node, ev_v, aval]) {
+                        .Done(_) => {},
+                        other => return other,
+                    }
+                } else {
+                    match aval {
+                        .Bool(false) => {},
+                        .Nil => {},
+                        .Bool(true) => {
+                            let kv = vm.alloc_str(aname)
+                            let vv = vm.alloc_str("true")
+                            let _ = vm.perform_effect("Renderer", "set_attr", [el_node, kv, vv])
+                        },
+                        .Variant(var_id) => {
+                            let vtag = vm.variants[var_id.to_u64()].tag_id
+                            if vtag == 0 && vm.variants[var_id.to_u64()].fields.len() == 1 {
+                                let inner = vm.variants[var_id.to_u64()].fields[0]
+                                let kv = vm.alloc_str(aname)
+                                let vv = vm.alloc_str(vm.format_value(inner))
+                                let _ = vm.perform_effect("Renderer", "set_attr", [el_node, kv, vv])
+                            }
+                        },
+                        other => {
+                            let kv = vm.alloc_str(aname)
+                            let vv = vm.alloc_str(vm.format_value(other))
+                            let _ = vm.perform_effect("Renderer", "set_attr", [el_node, kv, vv])
+                        },
+                    }
+                }
+            }
+            let child_nodes: Vec<Value> = []
+            for i in 0..children.len() {
+                match vm.materialize_vnode_into_renderer(children[i], mut child_nodes) {
+                    .Done(_) => {},
+                    other => return other,
+                }
+            }
+            let child_list = vm.vec_to_list(child_nodes)
+            match vm.perform_effect("Renderer", "place_children", [el_node, child_list]) {
+                .Done(_) => {
+                    out_nodes.push(el_node)
+                    .Done(.Nil)
+                },
+                other => other,
+            }
+        },
+    }
+}
+
+pub fn Vm.ui_paint_vnode(
+    mut vm: Vm,
+    target: str,
+    vid: u32,
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let nodes: Vec<Value> = []
+    match vm.materialize_vnode_into_renderer(vid, mut nodes) {
+        .Done(_) => {
+            let tv = vm.alloc_str(target)
+            let nl = vm.vec_to_list(nodes)
+            vm.perform_effect("Renderer", "mount_root", [tv, nl])
+        },
+        other => other,
     }
 }

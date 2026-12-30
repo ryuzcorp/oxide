@@ -313,8 +313,8 @@ priv fn register_prelude(mut ck: Checker) {
         },
     )
 
-    // Web & Frontend opaque/value types: VNode, Html (= VNode), Element, Event, URL, URLSearchParams, Response, JsonValue
-    let opaque_web_types = ["VNode", "Element", "Event", "URL", "URLSearchParams", "Response"]
+    // UI / Web opaque & value types: VNode, View (= VNode), Html (= VNode), Node, Element, Event, URL, URLSearchParams, Response, JsonValue
+    let opaque_web_types = ["VNode", "Node", "Element", "Event", "URL", "URLSearchParams", "Response"]
     for i in 0..opaque_web_types.len() {
         let wname = opaque_web_types[i]
         ck.type_defs.insert(
@@ -332,6 +332,20 @@ priv fn register_prelude(mut ck: Checker) {
             },
         )
     }
+    ck.type_defs.insert(
+        "View",
+        TypeDef {
+            key: "View",
+            name: "View",
+            mod_idx: .None,
+            is_pub: true,
+            type_params: [],
+            variants: [],
+            alias_target: .Some(ty_named_simple("VNode")),
+            is_refined: false,
+            span: Span.empty(),
+        },
+    )
     ck.type_defs.insert(
         "Html",
         TypeDef {
@@ -531,6 +545,37 @@ priv fn register_prelude(mut ck: Checker) {
                     fails_row: FailsRow { errors: [ty_named_simple("HttpError")], row_var: .None },
                     span: Span.empty(),
                 },
+            ],
+            span: Span.empty(),
+        },
+    )
+
+    ck.effect_defs.insert(
+        "Renderer",
+        EffectDef {
+            name: "Renderer",
+            mod_idx: .None,
+            is_pub: true,
+            ops: [
+                EffectOpSig { name: "create_element", param_names: ["tag"], param_types: [.Str], ret_ty: ty_named_simple("Node"), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "create_text", param_names: ["text"], param_types: [.Str], ret_ty: ty_named_simple("Node"), fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "set_attr", param_names: ["el", "name", "value"], param_types: [ty_named_simple("Node"), .Str, .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "remove_attr", param_names: ["el", "name"], param_types: [ty_named_simple("Node"), .Str], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "place_children", param_names: ["parent", "children"], param_types: [ty_named_simple("Node"), .List(Box.new(ty_named_simple("Node")))], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig { name: "morph", param_names: ["parent", "children", "hydrate"], param_types: [ty_named_simple("Node"), .List(Box.new(ty_named_simple("Node"))), .Bool], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
+                EffectOpSig {
+                    name: "bind_event",
+                    param_names: ["el", "name", "handler"],
+                    param_types: [
+                        ty_named_simple("Node"),
+                        .Str,
+                        .Fn { params: [ty_named_simple("Event")], ret: Box.new(.Nil), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() },
+                    ],
+                    ret_ty: .Nil,
+                    fails_row: FailsRow.empty(),
+                    span: Span.empty(),
+                },
+                EffectOpSig { name: "mount_root", param_names: ["target", "children"], param_types: [.Str, .List(Box.new(ty_named_simple("Node")))], ret_ty: .Nil, fails_row: FailsRow.empty(), span: Span.empty() },
             ],
             span: Span.empty(),
         },
@@ -752,7 +797,60 @@ priv fn fn_add_pure(mut ck: Checker) -> u32 {
     reg_builtin(mut ck, "html.text", [], [], [], [.Str], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "html.none", [], [], [], [], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "html.fragment", [], [], [], [.List(Box.new(vnode_ty.clone()))], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
-    reg_builtin(mut ck, "html.render_to_string", [], [], [], [vnode_ty], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "html.render_to_string", [], [], [], [vnode_ty.clone()], .Str, NeedsRow.empty(), FailsRow.empty())
+
+    // Renderer-less UI framework module (`ui.*`) — Ilha PaintOps + Elm model
+    reg_builtin(mut ck, "ui.text", [], [], [], [.Str], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.raw", [], [], [], [.Str], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.none", [], [], [], [], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.fragment", [], [], [], [.List(Box.new(vnode_ty.clone()))], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.element", [], [], [], [.Str, .Map(Box.new(.Str), Box.new(.Str)), .List(Box.new(vnode_ty.clone()))], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.keyed", [], [], [], [.Str, vnode_ty.clone()], vnode_ty.clone(), NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.render_to_string", [], [], [], [vnode_ty.clone()], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.render_to_json", [], [], [], [vnode_ty.clone()], .Str, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "ui.paint", [], [], [], [.Str, vnode_ty.clone()], .Nil, NeedsRow { effects: ["Renderer"], row_var: .None }, FailsRow.empty())
+    let send_fn_ty: Ty = .Fn { params: [.Skolem("msg")], ret: Box.new(.Nil), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }
+    let update_fn_ty: Ty = .Fn { params: [.Skolem("m"), .Skolem("msg")], ret: Box.new(.Skolem("m")), needs_row: eff_e.clone(), fails_row: fail_err.clone() }
+    let view_fn_ty: Ty = .Fn { params: [.Skolem("m"), send_fn_ty], ret: Box.new(vnode_ty.clone()), needs_row: NeedsRow.empty(), fails_row: FailsRow.empty() }
+    reg_builtin(
+        mut ck,
+        "ui.mount",
+        ["m", "msg"],
+        ["e"],
+        ["err"],
+        [.Str, .Skolem("m"), update_fn_ty.clone(), view_fn_ty.clone()],
+        .Nil,
+        NeedsRow { effects: ["Renderer", "'e"], row_var: .None },
+        fail_err.clone(),
+    )
+    reg_builtin(
+        mut ck,
+        "ui.simulate",
+        ["m", "msg"],
+        ["e"],
+        ["err"],
+        [.Skolem("m"), update_fn_ty.clone(), view_fn_ty, .List(Box.new(.Skolem("msg")))],
+        vnode_ty,
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+    reg_builtin(
+        mut ck,
+        "ui.simulate_model",
+        ["m", "msg"],
+        ["e"],
+        ["err"],
+        [.Skolem("m"), update_fn_ty, .List(Box.new(.Skolem("msg")))],
+        .Skolem("m"),
+        eff_e.clone(),
+        fail_err.clone(),
+    )
+
+    // Built-in Renderer providers (`provide { Renderer: ... }`)
+    reg_builtin(mut ck, "WebRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "SsrRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "TestRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
+    reg_builtin(mut ck, "JsonRenderer.new", [], [], [], [], .Handler { effect_name: "Renderer" }, NeedsRow.empty(), FailsRow.empty())
 
     reg_builtin(mut ck, "json.parse", [], [], [], [.Str], ty_option(jval_ty.clone()), NeedsRow.empty(), FailsRow.empty())
     reg_builtin(mut ck, "json.stringify", [], [], [], [jval_ty], .Str, NeedsRow.empty(), FailsRow.empty())
@@ -786,6 +884,9 @@ priv fn builtin_mock_effect_name(name: str) -> Option<str> {
     if name == "FakeWindow" { return .Some("Window") }
     if name == "FakeFetch" { return .Some("Fetch") }
     if name == "FakeWeb" { return .Some("Web") }
+    if name == "WebRenderer" || name == "SsrRenderer" || name == "TestRenderer" || name == "JsonRenderer" {
+        return .Some("Renderer")
+    }
     .None
 }
 
@@ -3716,7 +3817,7 @@ priv fn Checker.check_jsx_element(
                     ck.err(
                         "E0301",
                         attrs[ai].span,
-                        "HTML attribute '${aname}' expects String, Bool, Int, Float, or Option(String), found '${ts}'",
+                        "Attribute '${aname}' expects String, Bool, Int, Float, or Option(String), found '${ts}'",
                         "Convert '${aname}' to a String or Option(String)",
                     )
                 }

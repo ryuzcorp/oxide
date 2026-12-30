@@ -20,7 +20,7 @@ Oxide is a scripting language for servers, CLIs, and the browser. It runs on its
 - **One concept of absence.** No `null` and no `undefined`. Absence is always `Option(a)` (`.Some(a)` / `.None`), and nullable TypeScript `.d.ts` types (`T | null | undefined`) map to `Option(T)` automatically.
 - **Local reasoning.** Immutable values, no implicit numeric coercions, no circular imports, and `where` refined types checked on literals and at runtime via `.check`.
 - **Diagnostics as an API.** `oxide check --json` outputs structured errors with exact source spans and concrete fix hints.
-- **Frontend ready.** JSX-like syntax compiles to typed component calls and HTML `VNode`s, with built-in Web APIs and ES module JavaScript output (no CommonJS).
+- **Renderer-less UI framework (Elm + `Renderer` effect).** Inspired by [Ilha](https://github.com/ilhajs/ilha), JSX produces a generic `View` tree (any lowercase tag, `key`, `Fragment`, `ui.raw`). `ui.mount` runs a single-slot Elm loop (`init`/`update`/`view`) over an explicit `Renderer` effect — swap in `WebRenderer`, `SsrRenderer`, `TestRenderer`, `JsonRenderer`, or your own Canvas / native desktop / mobile UI renderer with `provide`.
 - **Works with npm and `.d.ts`.** Import typed npm packages, untyped `.js`/`.mjs` files, or CDN ES modules. Oxide parses real TypeScript declarations (including `lib.dom.d.ts` and `@types/web`) directly.
 
 ## Get started
@@ -131,6 +131,46 @@ pub fn sum_tail(xs: List(Int), acc: Int) -> Int {
 
 // 5000050000 on both VM and Node.js
 let total = make_countdown(100_000, []) |> sum_tail(0)
+```
+
+### Renderer-less Elm UI (Web, Canvas, Native, SSR, Tests)
+
+Oxide borrows Ilha's `PaintOps` host seam as `effect Renderer` and `@ilha/model`'s Elm-style architecture as `ui.mount` / `ui.simulate`. The exact same component runs on the browser DOM, a custom Canvas/native bridge, SSR, or DOM-free tests:
+
+```gleam
+pub type Msg {
+  Increment
+  Decrement
+  Reset
+}
+
+pub fn update(count: Int, msg: Msg) -> Int {
+  case msg {
+    .Increment -> count + 1
+    .Decrement -> count - 1
+    .Reset -> 0
+  }
+}
+
+pub fn view(count: Int, send: fn(Msg) -> Nil) -> View {
+  <row gap={8} padding={12}>
+    <button key="dec" on_click={fn() -> Nil { send(.Decrement) }}>{"-"}</button>
+    <text key="val">{"Count: ${count}"}</text>
+    <button key="inc" on_click={fn() -> Nil { send(.Increment) }}>{"+"}</button>
+  </row>
+}
+
+// Mount with any renderer via `provide`:
+provide { Renderer: WebRenderer } {
+  ui.mount("#app", 0, update, view)
+}
+
+// Or test with zero DOM:
+test "Elm counter folds messages without any DOM" {
+  assert ui.simulate_model(0, update, [.Increment, .Increment, .Reset, .Increment]) == 1
+  let v = ui.simulate(0, update, view, [.Increment, .Increment])
+  assert string.contains(ui.render_to_string(v), "Count: 2")
+}
 ```
 
 ### JSX components and Web APIs
