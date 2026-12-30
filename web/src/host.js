@@ -7,14 +7,24 @@ import * as stylex from "@stylexjs/stylex";
 import { alert, alertDescription, alertTitle } from "coatx/alert";
 import { badge } from "coatx/badge";
 import { button } from "coatx/button";
+import { buttonGroup } from "coatx/button-group";
+import { empty, emptyDescription, emptyHeader, emptyTitle } from "coatx/empty";
 import { kbd } from "coatx/kbd";
 import { nativeSelect, nativeSelectIcon, nativeSelectWrapper } from "coatx/native-select";
+import {
+  navigationMenu,
+  navigationMenuItem,
+  navigationMenuLink,
+  navigationMenuList,
+} from "coatx/navigation-menu";
 import {
   resizableHandle,
   resizableHandleGrip,
   resizablePanel,
   resizablePanelGroup,
 } from "coatx/resizable";
+import { scrollArea, scrollAreaViewport } from "coatx/scroll-area";
+import { separator } from "coatx/separator";
 import { tabsList, tabsPanel, tabsTab } from "coatx/tabs";
 import { theme, themeVars } from "coatx/themes.stylex";
 import { EXAMPLES } from "./examples";
@@ -38,7 +48,14 @@ const CLS_MAP = {
   wordmark: () => sx(ui.wordmark),
   domain: () => cx(badge({ variant: "secondary" }), sx(ui.hideMobile)),
   version: () => cx(badge({ variant: "outline" }), sx(ui.hideMobile)),
+  nav_root: () => cx(navigationMenu(), sx(ui.hideMobile)),
+  nav_list: () => navigationMenuList(),
+  nav_item: () => navigationMenuItem(),
+  nav_link_active: () => cx(navigationMenuLink({ active: true }), sx(ui.navMenuLink)),
+  nav_link_idle: () => cx(navigationMenuLink({ active: false }), sx(ui.navMenuLink)),
   toolbar: () => sx(ui.toolbar),
+  btn_group: () => buttonGroup(),
+  sep_v: () => cx(separator({ orientation: "vertical" }), sx(ui.sepNav)),
   select_wrap: () => nativeSelectWrapper(),
   select: () => cx(nativeSelect({ size: "sm" }), sx(ui.selectCompact)),
   select_icon: () => nativeSelectIcon(),
@@ -50,7 +67,12 @@ const CLS_MAP = {
   badge_secondary: () => badge({ variant: "secondary" }),
   badge_success: () => badge({ variant: "success" }),
   badge_error: () => badge({ variant: "destructive" }),
-  nav_link: () => sx(ui.navLink),
+  empty_root: () => cx(empty(), sx(ui.emptyCompact)),
+  empty_header: () => emptyHeader(),
+  empty_title: () => emptyTitle(),
+  empty_desc: () => emptyDescription(),
+  scroll_area: () => cx(scrollArea(), sx(ui.scrollFill)),
+  scroll_viewport: () => scrollAreaViewport(),
   workspace: () => sx(ui.workspace),
   upper_pane: () => cx(resizablePanelGroup({ direction: "horizontal" }), sx(ui.upperPane)),
   editor_pane: () => cx(resizablePanel(), sx(ui.pane, ui.editorPane)),
@@ -73,6 +95,7 @@ const CLS_MAP = {
   editor_body: () => sx(ui.editorBody),
   gutter: () => sx(ui.gutter),
   gutter_line: () => sx(ui.gutterLine),
+  gutter_active: () => sx(ui.gutterLineActive),
   gutter_err: () => sx(ui.gutterLineError),
   editor_stage: () => sx(ui.editorStage),
   highlight_layer: () => sx(ui.highlightLayer),

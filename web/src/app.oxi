@@ -1,10 +1,10 @@
 // The oxide.build playground & REPL frontend — written in Oxide.
-// Renders the entire UI with Oxide JSX (`ui.mount_app` + `WebRenderer`),
-// decodes WASM JSON results with `schema.*`, highlights code via `highlight.oxi`,
-// and handles editor shortcuts with `Dom.prevent_default` + `Event` modifiers.
-// Only StyleX/coatx class lookup, oxide.wasm invocation, ghostty-web mounting,
-// and textarea selection/scroll/clipboard/drag primitives live in `./host.js`.
+// Uses Oxide's Elm architecture (`ui.mount_app` + `WebRenderer`),
+// pure-Oxide `editor_core.oxi` (ported from `shedit`), pure-Oxide `highlight.oxi`,
+// `schema.*` JSON decoding, and `coatx` UI components (navigation-menu, button-group,
+// separator, native-select, tabs, alert, empty, badge, kbd, resizable, scroll-area).
 import "./host.js" as host
+import editor_core
 import highlight
 import "coatx/alert" as cx_alert
 import "coatx/kbd" as cx_kbd
@@ -29,8 +29,12 @@ pub type OutputView {
   OutNoTests
 }
 
+pub type CursorPos {
+  CursorPos(Int, Int)
+}
+
 pub type AppModel {
-  AppModel(String, String, String, String, String, Bool, OutputView, List(DiagItem), String, String, String, String, String, String, Bool)
+  AppModel(String, String, String, String, String, Bool, OutputView, List(DiagItem), String, String, String, String, String, String, Bool, CursorPos)
 }
 
 pub type Msg {
@@ -39,6 +43,7 @@ pub type Msg {
   SessionUpdated(String)
   SelectExample(String)
   EditCode(String)
+  CursorMoved(Int, Int)
   RunCode
   CheckCode
   TestCode
@@ -149,7 +154,7 @@ fn decode_tests_field(jv: JsonValue) -> List(TestItem) {
 }
 
 fn run_into_model(m: AppModel, code: String, keep_tab: Bool) -> AppModel {
-  let .AppModel(theme_mode, ex_id, _c, tab, wasm_label, wasm_ready, _o, _d, js_src, _diags_raw, _plain, _timing, session_meta, wasm_state, copied) = m
+  let .AppModel(theme_mode, ex_id, _c, tab, wasm_label, wasm_ready, _o, _d, js_src, _diags_raw, _plain, _timing, session_meta, wasm_state, copied, cursor) = m
   let raw = host.wasm_run(code)
   case json.parse(raw) {
     .None -> m
@@ -187,7 +192,7 @@ fn run_into_model(m: AppModel, code: String, keep_tab: Bool) -> AppModel {
           False -> stdout + stderr + "\ncause[${err_kind}]: ${err_msg}"
         }
       }
-      .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, diags, next_js, raw, plain, timing, session_meta, wasm_state, copied)
+      .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, diags, next_js, raw, plain, timing, session_meta, wasm_state, copied, cursor)
     }
   }
 }
@@ -248,16 +253,19 @@ fn has_error_line(diags: List(DiagItem), target: Int) -> Bool {
   }
 }
 
-fn build_gutter(idx: Int, total: Int, diags: List(DiagItem), acc: List(View)) -> List(View) {
+fn build_gutter(idx: Int, total: Int, active_line: Int, diags: List(DiagItem), acc: List(View)) -> List(View) {
   case idx > total {
     True -> list.reverse(acc)
     False -> {
       let cls_name = case has_error_line(diags, idx) {
         True -> host.cls("gutter_err")
-        False -> host.cls("gutter_line")
+        False -> case idx == active_line {
+          True -> host.cls("gutter_active")
+          False -> host.cls("gutter_line")
+        }
       }
       let node = <div class={cls_name}>{"${idx}"}</div>
-      build_gutter(idx + 1, total, diags, [node, ..acc])
+      build_gutter(idx + 1, total, active_line, diags, [node, ..acc])
     }
   }
 }
@@ -324,9 +332,18 @@ fn build_test_rows(items: List(TestItem), acc: List(View)) -> List(View) {
   }
 }
 
+fn empty_panel(title: String, desc: String) -> View {
+  <div class={host.cls("empty_root")}>
+    <div class={host.cls("empty_header")}>
+      <div class={host.cls("empty_title")}>{title}</div>
+      <div class={host.cls("empty_desc")}>{desc}</div>
+    </div>
+  </div>
+}
+
 fn render_output_panel(ov: OutputView) -> View {
   case ov {
-    .OutIdle(msg) -> <span class={host.cls("muted")}>{msg}</span>
+    .OutIdle(msg) -> empty_panel("Ready to run", msg)
     .OutOk(stdout, stderr) -> {
       let body = case stdout == "" && stderr == "" {
         True -> <span class={host.cls("muted")}>{"(no output)"}</span>
@@ -357,7 +374,7 @@ fn render_output_panel(ov: OutputView) -> View {
     </>
     .OutCheckOk -> <span class={host.cls("ok_text")}>{"ok: checked 1 file (0 errors)"}</span>
     .OutCheckFail(n) -> <span class={host.cls("err_text")}>{"Check failed (${n} error(s)). See Diagnostics tab."}</span>
-    .OutNoTests -> <span class={host.cls("muted")}>{"No top-level test \"...\" blocks found."}</span>
+    .OutNoTests -> empty_panel("No tests found", "Add a top-level test \"name\" { ... } block and press Test.")
     .OutTests(passed, failed, items) -> {
       let sum_cls = case failed == 0 {
         True -> host.cls("test_summary_ok")
@@ -371,90 +388,99 @@ fn render_output_panel(ov: OutputView) -> View {
   }
 }
 
-fn leading_spaces(s: String, idx: Int, acc: String) -> String {
-  let ch = string.slice(s, idx, 1)
-  case ch == " " {
-    True -> leading_spaces(s, idx + 1, acc + " ")
-    False -> acc
-  }
+fn sync_cursor(code: String, send: fn(Msg) -> Nil) -> Nil {
+  let pos = float.round(host.sel_start())
+  let .LineCol(ln, col) = editor_core.offset_to_line_col(code, pos)
+  send(.CursorMoved(ln, col))
 }
 
-fn find_line_start(s: String, pos: Int, idx: Int, last_nl: Int) -> Int {
-  case idx >= pos {
-    True -> last_nl
-    False -> case string.slice(s, idx, 1) == "\n" {
-      True -> find_line_start(s, pos, idx + 1, idx + 1)
-      False -> find_line_start(s, pos, idx + 1, last_nl)
-    }
-  }
+fn apply_edit(next_code: String, ns: Int, ne: Int, ev: Event, send: fn(Msg) -> Nil) -> Nil
+  needs { Dom }
+{
+  Dom.prevent_default(ev)
+  host.set_editor_value_sel(next_code, ns, ne)
+  let .LineCol(ln, col) = editor_core.offset_to_line_col(next_code, ns)
+  send(.EditCode(next_code))
+  send(.CursorMoved(ln, col))
 }
 
 fn handle_editor_keydown(ev: Event, code: String, send: fn(Msg) -> Nil) -> Nil
   needs { Dom }
 {
   let mod = ev.ctrl_key || ev.meta_key
-  case mod && ev.key == "Enter" {
+  let start = float.round(host.sel_start())
+  let end = float.round(host.sel_end())
+  let k = ev.key
+  case mod && k == "Enter" {
     True -> {
       Dom.prevent_default(ev)
       send(.RunCode)
     }
-    False -> case mod && ev.shift_key && (ev.key == "f" || ev.key == "F") {
+    False -> case mod && ev.shift_key && (k == "f" || k == "F") {
       True -> {
         Dom.prevent_default(ev)
         send(.FormatCode)
       }
-      False -> case ev.key == "Tab" {
+      False -> case mod && k == "/" {
         True -> {
-          Dom.prevent_default(ev)
-          let start = float.round(host.sel_start())
-          let end = float.round(host.sel_end())
-          let total = string.len(code)
-          case ev.shift_key {
-            True -> {
-              let ls = find_line_start(code, start, 0, 0)
-              case string.slice(code, ls, 2) == "  " {
-                True -> {
-                  let next_code = string.slice(code, 0, ls) + string.slice(code, ls + 2, total)
-                  let ns = int.max(ls, start - 2)
-                  let ne = int.max(ls, end - 2)
-                  host.set_editor_value_sel(next_code, ns, ne)
-                  send(.EditCode(next_code))
-                }
-                False -> Nil
-              }
-            }
-            False -> {
-              let next_code = string.slice(code, 0, start) + "  " + string.slice(code, end, total)
-              host.set_editor_value_sel(next_code, start + 2, start + 2)
-              send(.EditCode(next_code))
-            }
-          }
+          let .EditResult(nc, ns, ne) = editor_core.toggle_line_comments(code, start, end)
+          apply_edit(nc, ns, ne, ev, send)
         }
-        False -> case ev.key == "Enter" {
+        False -> case mod && (k == "d" || k == "D") {
           True -> {
-            let start = float.round(host.sel_start())
-            let end = float.round(host.sel_end())
-            let total = string.len(code)
-            let ls = find_line_start(code, start, 0, 0)
-            let cur_line = string.slice(code, ls, start - ls)
-            let indent = leading_spaces(cur_line, 0, "")
-            let extra = case string.ends_with(string.trim(cur_line), "{") {
-              True -> "  "
-              False -> ""
+            let .EditResult(nc, ns, ne) = editor_core.duplicate_lines(code, start, end)
+            apply_edit(nc, ns, ne, ev, send)
+          }
+          False -> case mod && ev.shift_key && (k == "k" || k == "K") {
+            True -> {
+              let .EditResult(nc, ns, ne) = editor_core.cut_whole_line(code, start)
+              apply_edit(nc, ns, ne, ev, send)
             }
-            case indent != "" || extra != "" {
-              True -> {
-                Dom.prevent_default(ev)
-                let ins = "\n" + indent + extra
-                let next_code = string.slice(code, 0, start) + ins + string.slice(code, end, total)
-                let np = start + string.len(ins)
-                host.set_editor_value_sel(next_code, np, np)
-                send(.EditCode(next_code))
+            False -> case k == "Tab" {
+              True -> case ev.shift_key {
+                True -> {
+                  let .EditResult(nc, ns, ne) = editor_core.outdent_line_block(code, start, end, 2)
+                  apply_edit(nc, ns, ne, ev, send)
+                }
+                False -> {
+                  let .EditResult(nc, ns, ne) = editor_core.indent_line_block(code, start, end, 2)
+                  apply_edit(nc, ns, ne, ev, send)
+                }
               }
-              False -> Nil
+              False -> case k == "Enter" {
+                True -> {
+                  let .EditResult(nc, ns, ne) = editor_core.enter_auto_indent(code, start, end)
+                  apply_edit(nc, ns, ne, ev, send)
+                }
+                False -> case k == "Backspace" && start == end {
+                  True -> case editor_core.try_pair_backspace(code, start) {
+                    .Some(res) -> {
+                      let .EditResult(nc, ns, ne) = res
+                      apply_edit(nc, ns, ne, ev, send)
+                    }
+                    .None -> Nil
+                  }
+                  False -> case !mod && start == end && editor_core.should_skip_closing(code, start, k) {
+                    True -> {
+                      Dom.prevent_default(ev)
+                      host.set_editor_value_sel(code, start + 1, start + 1)
+                      sync_cursor(code, send)
+                    }
+                    False -> case !mod && (k == "(" || k == "[" || k == "{" || k == "\"") {
+                      True -> case editor_core.try_auto_pair(code, start, end, k) {
+                        .Some(res) -> {
+                          let .EditResult(nc, ns, ne) = res
+                          apply_edit(nc, ns, ne, ev, send)
+                        }
+                        .None -> Nil
+                      }
+                      False -> Nil
+                    }
+                  }
+                }
+              }
             }
           }
-          False -> Nil
         }
       }
     }
@@ -498,24 +524,25 @@ pub fn load_theme() -> String
 pub fn initial_model(theme_mode: String) -> AppModel {
   let code = host.default_code()
   host.set_code_ref(code)
-  .AppModel(theme_mode, "hello", code, "output", "loading wasm…", False, .OutIdle("Loading oxide.wasm…"), [], "", "[]", "", "", "0 defs · 0 lets", "loading", False)
+  .AppModel(theme_mode, "hello", code, "output", "loading wasm…", False, .OutIdle("Loading oxide.wasm…"), [], "", "[]", "", "", "0 defs · 0 lets", "loading", False, .CursorPos(1, 1))
 }
 
 pub fn update(m: AppModel, msg: Msg) -> AppModel
   needs { Storage }
 {
-  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied) = m
+  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor) = m
   case msg {
     .WasmReady(label) -> {
-      let ready_m = .AppModel(theme_mode, ex_id, code, tab, label, True, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, "ok", copied)
+      let ready_m = .AppModel(theme_mode, ex_id, code, tab, label, True, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, "ok", copied, cursor)
       run_into_model(ready_m, code, False)
     }
-    .WasmFailed(err) -> .AppModel(theme_mode, ex_id, code, "output", "wasm failed", False, .OutFail("load", err, "", ""), [], js_src, "[]", err, "", session_meta, "err", copied)
-    .SessionUpdated(meta) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, meta, wasm_state, copied)
+    .WasmFailed(err) -> .AppModel(theme_mode, ex_id, code, "output", "wasm failed", False, .OutFail("load", err, "", ""), [], js_src, "[]", err, "", session_meta, "err", copied, cursor)
+    .SessionUpdated(meta) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, meta, wasm_state, copied, cursor)
+    .CursorMoved(ln, col) -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, .CursorPos(ln, col))
     .SelectExample(next_ex) -> {
       let next_code = host.example_code(next_ex)
       host.set_code_ref(next_code)
-      let base = .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied)
+      let base = .AppModel(theme_mode, next_ex, next_code, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied, .CursorPos(1, 1))
       case wasm_ready {
         True -> run_into_model(base, next_code, True)
         False -> base
@@ -527,11 +554,11 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
         True -> {
           let raw = host.wasm_build_js(next_code)
           case json.parse(raw) {
-            .Some(jv) -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied)
+            .Some(jv) -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
             .None -> m
           }
         }
-        False -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied)
+        False -> .AppModel(theme_mode, ex_id, next_code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
       }
     }
     .RunCode -> case wasm_ready {
@@ -556,7 +583,7 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
           True -> "ok: checked 1 file (0 errors)"
           False -> format_diags_plain(next_diags, "")
         }
-        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, next_diags, js_src, raw, plain, "", session_meta, wasm_state, copied)
+        .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, next_out, next_diags, js_src, raw, plain, "", session_meta, wasm_state, copied, cursor)
       }
     }
     .TestCode -> case wasm_ready {
@@ -569,7 +596,7 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
             let next_diags = decode_diags_field(jv)
             let timing_s = format_ms(opt_float_field(jv, "elapsedMs"))
             case list.len(next_diags) > 0 {
-              True -> .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, .OutCheckFail(list.len(next_diags)), next_diags, js_src, raw, format_diags_plain(next_diags, ""), timing_s, session_meta, wasm_state, copied)
+              True -> .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, .OutCheckFail(list.len(next_diags)), next_diags, js_src, raw, format_diags_plain(next_diags, ""), timing_s, session_meta, wasm_state, copied, cursor)
               False -> {
                 let items = decode_tests_field(jv)
                 let passed = opt_int_field(jv, "passed")
@@ -579,7 +606,7 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
                   False -> .OutTests(passed, failed, items)
                 }
                 let plain = "${format_tests_plain(items, "")}\n${passed} passed, ${failed} failed"
-                .AppModel(theme_mode, ex_id, code, "output", wasm_label, wasm_ready, next_out, [], js_src, raw, plain, timing_s, session_meta, wasm_state, copied)
+                .AppModel(theme_mode, ex_id, code, "output", wasm_label, wasm_ready, next_out, [], js_src, raw, plain, timing_s, session_meta, wasm_state, copied, cursor)
               }
             }
           }
@@ -596,11 +623,11 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
             True -> {
               let formatted = opt_str_field(jv, "code", code)
               host.set_code_ref(formatted)
-              .AppModel(theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied)
+              .AppModel(theme_mode, ex_id, formatted, tab, wasm_label, wasm_ready, out_view, [], js_src, "[]", plain_out, timing, session_meta, wasm_state, copied, cursor)
             }
             False -> {
               let next_diags = decode_diags_field(jv)
-              .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, .OutCheckFail(list.len(next_diags)), next_diags, js_src, raw, format_diags_plain(next_diags, ""), timing, session_meta, wasm_state, copied)
+              .AppModel(theme_mode, ex_id, code, "diagnostics", wasm_label, wasm_ready, .OutCheckFail(list.len(next_diags)), next_diags, js_src, raw, format_diags_plain(next_diags, ""), timing, session_meta, wasm_state, copied, cursor)
             }
           }
         }
@@ -610,11 +637,11 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
       True -> {
         let raw = host.wasm_build_js(code)
         case json.parse(raw) {
-          .Some(jv) -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied)
+          .Some(jv) -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, decode_diags_field(jv), opt_str_field(jv, "code", ""), raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
           .None -> m
         }
       }
-      False -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied)
+      False -> .AppModel(theme_mode, ex_id, code, next_tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
     }
     .ToggleTheme -> {
       let next_mode = case theme_mode {
@@ -623,10 +650,10 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
       }
       local_storage.set("oxide.theme.v1", next_mode)
       host.repl_set_theme(next_mode)
-      .AppModel(next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied)
+      .AppModel(next_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor)
     }
-    .CopyResult -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, True)
-    .ResetCopyLabel -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, False)
+    .CopyResult -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, True, cursor)
+    .ResetCopyLabel -> .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, False, cursor)
     .ReplCmd(cmd) -> {
       host.repl_cmd(cmd)
       m
@@ -637,7 +664,8 @@ pub fn update(m: AppModel, msg: Msg) -> AppModel
 pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
   needs { Dom }
 {
-  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied) = m
+  let .AppModel(theme_mode, ex_id, code, tab, wasm_label, wasm_ready, out_view, diags, js_src, diags_raw, plain_out, timing, session_meta, wasm_state, copied, cursor) = m
+  let .CursorPos(cur_line, cur_col) = cursor
   let diag_count = list.len(diags)
   let total_lines = list.len(string.split(code, "\n"))
   let wasm_badge_cls = case wasm_state {
@@ -701,7 +729,7 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
   let js_view_node = case js_src == "" && diag_count > 0 {
     True -> <span class={host.cls("err_text")}>{"Cannot emit JS — fix ${diag_count} diagnostic(s) first."}</span>
     False -> case js_src == "" {
-      True -> <span class={host.cls("muted")}>{"ES module output appears here."}</span>
+      True -> empty_panel("ES Module Output", "Switch to JS (ESM) once oxide.wasm is ready to preview transpiled output.")
       False -> ui.raw(highlight.js_html(js_src, host.tok_cls))
     }
   }
@@ -710,8 +738,21 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
       <div class={host.cls("brand")}>
         {logo_icon()}
         <span class={host.cls("wordmark")}>{"oxide"}</span>
-        <span class={host.cls("domain")}>{"oxide.build"}</span>
         <span class={host.cls("version")}>{"v0.1"}</span>
+        <div class={host.cls("sep_v")} role="separator"></div>
+        <nav class={host.cls("nav_root")} aria-label="Primary">
+          <ul class={host.cls("nav_list")}>
+            <li class={host.cls("nav_item")}>
+              <a class={host.cls("nav_link_active")} href="./" aria-current="page">{"Playground"}</a>
+            </li>
+            <li class={host.cls("nav_item")}>
+              <a class={host.cls("nav_link_idle")} href="./docs/">{"Docs"}</a>
+            </li>
+            <li class={host.cls("nav_item")}>
+              <a class={host.cls("nav_link_idle")} href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">{"GitHub"}</a>
+            </li>
+          </ul>
+        </nav>
       </div>
       <div class={host.cls("toolbar")}>
         <div class={cx_sel.native_select_wrapper()} title="Load an example program">
@@ -720,26 +761,26 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
           }}>{..build_options(0, ex_count, [])}</select>
           <span class={cx_sel.native_select_icon()} aria-hidden="true">{chevron_icon()}</span>
         </div>
-        <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
-          send(.RunCode)
-        }}>{"▶ Run"}</button>
-        <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Type & effect check" on_click={fn(_ev: Event) -> Nil {
-          send(.CheckCode)
-        }}>{"Check"}</button>
-        <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Run top-level tests" on_click={fn(_ev: Event) -> Nil {
-          send(.TestCode)
-        }}>{"Test"}</button>
-        <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Format code (Ctrl/Cmd+Shift+F)" on_click={fn(_ev: Event) -> Nil {
-          send(.FormatCode)
-        }}>{"Format"}</button>
+        <div class={host.cls("btn_group")} role="group" aria-label="Actions">
+          <button type="button" class={host.cls("btn_run")} disabled={is_disabled} title="Run main() (Ctrl/Cmd+Enter)" on_click={fn(_ev: Event) -> Nil {
+            send(.RunCode)
+          }}>{"▶ Run"}</button>
+          <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Type & effect check" on_click={fn(_ev: Event) -> Nil {
+            send(.CheckCode)
+          }}>{"Check"}</button>
+          <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Run top-level tests" on_click={fn(_ev: Event) -> Nil {
+            send(.TestCode)
+          }}>{"Test"}</button>
+          <button type="button" class={host.cls("btn_outline")} disabled={is_disabled} title="Format code (Ctrl/Cmd+Shift+F)" on_click={fn(_ev: Event) -> Nil {
+            send(.FormatCode)
+          }}>{"Format"}</button>
+        </div>
       </div>
       <div class={host.cls("status_group")}>
         <span class={wasm_badge_cls}>{wasm_label}</span>
         <button type="button" class={host.cls("btn_theme")} title={theme_title} aria-label="Toggle theme" on_click={fn(_ev: Event) -> Nil {
           send(.ToggleTheme)
         }}>{theme_icon(theme_mode)}</button>
-        <a class={host.cls("nav_link")} href="./docs/">{"Docs"}</a>
-        <a class={host.cls("nav_link")} href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer">{"GitHub"}</a>
       </div>
     </header>
     <main id="workspace" class={host.cls("workspace")}>
@@ -749,23 +790,33 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
             <div class={host.cls("pane_title")}>
               <span class={host.cls("dot_oxide")}></span>
               <span>{"main.oxi"}</span>
+              <span class={host.cls("badge_secondary")}>{"shedit"}</span>
             </div>
             <div class={host.cls("pane_meta_desktop")}>
+              <span>{"Ln ${cur_line}, Col ${cur_col}"}</span>
+              <div class={host.cls("sep_v")} role="separator"></div>
+              <kbd class={cx_kbd.kbd()}>{"Ctrl+/"}</kbd>
+              {" comment · "}
+              <kbd class={cx_kbd.kbd()}>{"Ctrl+D"}</kbd>
+              {" dup · "}
               <kbd class={cx_kbd.kbd()}>{"Ctrl+↵"}</kbd>
-              {" run · "}
-              <kbd class={cx_kbd.kbd()}>{"Ctrl+⇧+F"}</kbd>
-              {" format"}
+              {" run"}
             </div>
           </div>
           <div class={host.cls("editor_body")}>
-            <div id="editor-gutter" class={host.cls("gutter")} aria-hidden="true">{..build_gutter(1, total_lines, diags, [])}</div>
+            <div id="editor-gutter" class={host.cls("gutter")} aria-hidden="true">{..build_gutter(1, total_lines, cur_line, diags, [])}</div>
             <div class={host.cls("editor_stage")}>
               <pre id="highlight-layer" class={host.cls("highlight_layer")} aria-hidden="true">
                 <code>{ui.raw(highlight.oxide_html(code, host.tok_cls))}</code>
               </pre>
               <textarea id="editor-input" class={host.cls("editor_input")} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Oxide source editor" value={code} on_input={fn(ev: Event) -> Nil {
                 send(.EditCode(ev.value))
+                sync_cursor(ev.value, send)
                 host.sync_scroll()
+              }} on_click={fn(_ev: Event) -> Nil {
+                sync_cursor(code, send)
+              }} on_keyup={fn(_ev: Event) -> Nil {
+                sync_cursor(code, send)
               }} on_scroll={fn(_ev: Event) -> Nil {
                 host.sync_scroll()
               }} on_keydown={fn(ev: Event) -> Nil {
@@ -808,17 +859,19 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
               }}>{copy_label}</button>
             </div>
           </div>
-          <div class={host.cls("result_body")}>
-            <div class={out_panel_cls} role="tabpanel">
-              <pre class={host.cls("output_view")}>{render_output_panel(out_view)}</pre>
-            </div>
-            <div class={diag_panel_cls} role="tabpanel">
-              <div id="diag-list" class={host.cls("diag_list")}>{diag_content}</div>
-            </div>
-            <div class={js_panel_cls} role="tabpanel">
-              <pre class={host.cls("js_view")}>
-                <code>{js_view_node}</code>
-              </pre>
+          <div class={host.cls("scroll_area")}>
+            <div class={host.cls("scroll_viewport")}>
+              <div class={out_panel_cls} role="tabpanel">
+                <pre class={host.cls("output_view")}>{render_output_panel(out_view)}</pre>
+              </div>
+              <div class={diag_panel_cls} role="tabpanel">
+                <div id="diag-list" class={host.cls("diag_list")}>{diag_content}</div>
+              </div>
+              <div class={js_panel_cls} role="tabpanel">
+                <pre class={host.cls("js_view")}>
+                  <code>{js_view_node}</code>
+                </pre>
+              </div>
             </div>
           </div>
         </div>
@@ -836,9 +889,10 @@ pub fn view(m: AppModel, send: fn(Msg) -> Nil) -> View
             <span class={host.cls("dot_green")}></span>
             <span>{"REPL"}</span>
             <span class={host.cls("badge_secondary")}>{"ghostty-web"}</span>
+            <div class={host.cls("sep_v")} role="separator"></div>
             <span class={host.cls("pane_meta_desktop")}>{session_meta}</span>
           </div>
-          <div class={host.cls("pane_actions")}>
+          <div class={host.cls("btn_group")} role="group" aria-label="REPL commands">
             <button type="button" class={host.cls("btn_mini")} on_click={fn(_ev: Event) -> Nil {
               send(.ReplCmd(":load"))
             }}>{":load"}</button>

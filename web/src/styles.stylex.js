@@ -66,21 +66,39 @@ export const ui = stylex.create({
     alignItems: "center",
     gap: "0.5rem",
   },
-  navLink: {
-    color: {
-      default: colors.mutedForeground,
-      ":hover": colors.foreground,
-    },
-    textDecoration: "none",
+  navMenuLink: {
+    flexDirection: "row",
+    height: "2rem",
+    paddingBlock: "0.25rem",
+    paddingInline: "0.625rem",
     fontSize: "0.75rem",
-    fontWeight: 500,
-    transitionDuration: "140ms",
-    transitionProperty: "color",
-    transitionTimingFunction: motion.easeOut,
-    display: {
-      default: "inline-flex",
-      [MOBILE]: "none",
+    backgroundColor: {
+      default: "transparent",
+      ":hover": colors.accent,
     },
+  },
+  sepNav: {
+    height: "1.25rem",
+    minHeight: "1.25rem",
+    alignSelf: "center",
+  },
+  emptyCompact: {
+    margin: "0.75rem",
+    paddingBlock: "2rem",
+    paddingInline: "1.25rem",
+    gap: "0.5rem",
+  },
+  scrollFill: {
+    flex: "1 1 auto",
+    minHeight: 0,
+    height: "100%",
+  },
+  gutterLineActive: {
+    height: "20.15px",
+    color: colors.foreground,
+    fontWeight: 600,
+    opacity: 1,
+    backgroundColor: `color-mix(in oklab, ${colors.primary} 12%, transparent)`,
   },
   workspace: {
     flex: "1 1 auto",
@@ -333,6 +351,10 @@ export const ui = stylex.create({
     caretColor: colors.primary,
     resize: "none",
     outlineStyle: "none",
+    boxShadow: {
+      default: "none",
+      ":focus-visible": `inset 0 0 0 1px color-mix(in oklab, ${colors.ring} 55%, transparent)`,
+    },
     "::selection": {
       backgroundColor: `color-mix(in oklab, ${colors.primary} 30%, transparent)`,
       color: "transparent",

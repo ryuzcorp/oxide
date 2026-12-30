@@ -1,0 +1,411 @@
+// Pure Oxide port of `shedit` (`github.com/ilhajs/playground/packages/shedit`)
+// text editing transforms: block indent/outdent, comment toggling, duplicate lines,
+// cut whole line, smart Enter auto-indent, bracket/quote auto-pairing, closing skip,
+// pair backspace, and cursor line/col tracking.
+pub type EditResult {
+  EditResult(String, Int, Int)
+}
+
+pub type LineRange {
+  LineRange(Int, Int)
+}
+
+pub type LineCol {
+  LineCol(Int, Int)
+}
+
+fn repeat_str(s: String, n: Int, acc: String) -> String {
+  case n <= 0 {
+    True -> acc
+    False -> repeat_str(s, n - 1, acc + s)
+  }
+}
+
+fn leading_spaces_len(line: String, idx: Int) -> Int {
+  case string.slice(line, idx, 1) == " " {
+    True -> leading_spaces_len(line, idx + 1)
+    False -> idx
+  }
+}
+
+fn offset_from_line_col_loop(lines: List(String), target: Int, idx: Int, acc: Int) -> Int {
+  case lines {
+    [] -> acc
+    [ln, ..rest] -> case idx >= target {
+      True -> acc
+      False -> offset_from_line_col_loop(rest, target, idx + 1, acc + string.len(ln) + 1)
+    }
+  }
+}
+
+pub fn offset_from_line_col(lines: List(String), line_idx: Int, col: Int) -> Int {
+  offset_from_line_col_loop(lines, line_idx, 0, 0) + int.max(0, col)
+}
+
+pub fn offset_to_line_col(value: String, offset: Int) -> LineCol {
+  let clamped = int.min(int.max(0, offset), string.len(value))
+  let before = string.slice(value, 0, clamped)
+  let parts = string.split(before, "\n")
+  let line_idx = int.max(0, list.len(parts) - 1)
+  let col = case list.reverse(parts) {
+    [last, .._r] -> string.len(last)
+    [] -> 0
+  }
+  .LineCol(line_idx + 1, col + 1)
+}
+
+fn line_at(lines: List(String), target: Int) -> String {
+  case list.get(lines, target) {
+    .Some(s) -> s
+    .None -> ""
+  }
+}
+
+pub fn selection_line_range(value: String, start: Int, end: Int) -> LineRange {
+  let lines = string.split(value, "\n")
+  let first = int.max(0, list.len(string.split(string.slice(value, 0, start), "\n")) - 1)
+  case end <= start {
+    True -> .LineRange(first, first)
+    False -> {
+      let raw_last = int.max(0, list.len(string.split(string.slice(value, 0, end), "\n")) - 1)
+      let prev_ch = string.slice(value, end - 1, 1)
+      let last = case prev_ch == "\n" && raw_last > first {
+        True -> {
+          let line_start = offset_from_line_col(lines, raw_last, 0)
+          case end == line_start && line_at(lines, raw_last) == "" {
+            True -> raw_last - 1
+            False -> raw_last
+          }
+        }
+        False -> raw_last
+      }
+      .LineRange(first, last)
+    }
+  }
+}
+
+fn map_indent(lines: List(String), idx: Int, first: Int, last: Int, pad: String, acc: List(String)) -> List(String) {
+  case lines {
+    [] -> list.reverse(acc)
+    [ln, ..rest] -> case idx >= first && idx <= last {
+      True -> map_indent(rest, idx + 1, first, last, pad, [pad + ln, ..acc])
+      False -> map_indent(rest, idx + 1, first, last, pad, [ln, ..acc])
+    }
+  }
+}
+
+pub fn indent_line_block(value: String, start: Int, end: Int, tab_size: Int) -> EditResult {
+  let old_lines = string.split(value, "\n")
+  let .LineRange(first, last) = selection_line_range(value, start, end)
+  let pad = repeat_str(" ", tab_size, "")
+  let next_lines = map_indent(old_lines, 0, first, last, pad, [])
+  let next_val = string.join(next_lines, "\n")
+  let old_first = offset_from_line_col(old_lines, first, 0)
+  let col_start = start - old_first
+  let new_start = offset_from_line_col(next_lines, first, col_start + tab_size)
+  case end <= start {
+    True -> .EditResult(next_val, new_start, new_start)
+    False -> {
+      let old_last = offset_from_line_col(old_lines, last, 0)
+      let col_end = end - old_last
+      let new_end = offset_from_line_col(next_lines, last, col_end + tab_size)
+      .EditResult(next_val, new_start, new_end)
+    }
+  }
+}
+
+fn outdent_one(ln: String, tab_size: Int) -> String {
+  let sp = int.min(tab_size, leading_spaces_len(ln, 0))
+  string.slice(ln, sp, string.len(ln))
+}
+
+fn map_outdent(lines: List(String), idx: Int, first: Int, last: Int, tab_size: Int, acc: List(String)) -> List(String) {
+  case lines {
+    [] -> list.reverse(acc)
+    [ln, ..rest] -> case idx >= first && idx <= last {
+      True -> map_outdent(rest, idx + 1, first, last, tab_size, [outdent_one(ln, tab_size), ..acc])
+      False -> map_outdent(rest, idx + 1, first, last, tab_size, [ln, ..acc])
+    }
+  }
+}
+
+pub fn outdent_line_block(value: String, start: Int, end: Int, tab_size: Int) -> EditResult {
+  let old_lines = string.split(value, "\n")
+  let .LineRange(first, last) = selection_line_range(value, start, end)
+  let next_lines = map_outdent(old_lines, 0, first, last, tab_size, [])
+  let next_val = string.join(next_lines, "\n")
+  let rem_first = int.min(tab_size, leading_spaces_len(line_at(old_lines, first), 0))
+  let rem_last = int.min(tab_size, leading_spaces_len(line_at(old_lines, last), 0))
+  let col_start = start - offset_from_line_col(old_lines, first, 0)
+  let new_start = offset_from_line_col(next_lines, first, int.max(0, col_start - rem_first))
+  case end <= start {
+    True -> .EditResult(next_val, new_start, new_start)
+    False -> {
+      let col_end = end - offset_from_line_col(old_lines, last, 0)
+      let new_end = offset_from_line_col(next_lines, last, int.max(0, col_end - rem_last))
+      .EditResult(next_val, new_start, new_end)
+    }
+  }
+}
+
+fn all_commented_range(lines: List(String), idx: Int, first: Int, last: Int) -> Bool {
+  case lines {
+    [] -> True
+    [ln, ..rest] -> case idx >= first && idx <= last {
+      True -> case string.starts_with(string.trim(ln), "//") {
+        True -> all_commented_range(rest, idx + 1, first, last)
+        False -> False
+      }
+      False -> all_commented_range(rest, idx + 1, first, last)
+    }
+  }
+}
+
+fn comment_prefix_len(ln: String) -> Int {
+  let sp = leading_spaces_len(ln, 0)
+  let rest = string.slice(ln, sp, string.len(ln))
+  case string.starts_with(rest, "// ") {
+    True -> sp + 3
+    False -> case string.starts_with(rest, "//") {
+      True -> sp + 2
+      False -> 0
+    }
+  }
+}
+
+fn map_toggle_comment(lines: List(String), idx: Int, first: Int, last: Int, uncomment: Bool, acc: List(String)) -> List(String) {
+  case lines {
+    [] -> list.reverse(acc)
+    [ln, ..rest] -> case idx >= first && idx <= last {
+      True -> {
+        let next_ln = case uncomment {
+          True -> {
+            let cut = comment_prefix_len(ln)
+            let sp = leading_spaces_len(ln, 0)
+            let indent = string.slice(ln, 0, sp)
+            indent + string.slice(ln, cut, string.len(ln))
+          }
+          False -> {
+            let sp = leading_spaces_len(ln, 0)
+            let indent = string.slice(ln, 0, sp)
+            indent + "// " + string.slice(ln, sp, string.len(ln))
+          }
+        }
+        map_toggle_comment(rest, idx + 1, first, last, uncomment, [next_ln, ..acc])
+      }
+      False -> map_toggle_comment(rest, idx + 1, first, last, uncomment, [ln, ..acc])
+    }
+  }
+}
+
+pub fn toggle_line_comments(value: String, start: Int, end: Int) -> EditResult {
+  let old_lines = string.split(value, "\n")
+  let .LineRange(first, last) = selection_line_range(value, start, end)
+  let uncomment = all_commented_range(old_lines, 0, first, last)
+  let next_lines = map_toggle_comment(old_lines, 0, first, last, uncomment, [])
+  let next_val = string.join(next_lines, "\n")
+  let delta_first = string.len(line_at(next_lines, first)) - string.len(line_at(old_lines, first))
+  let delta_last = string.len(line_at(next_lines, last)) - string.len(line_at(old_lines, last))
+  let col_start = start - offset_from_line_col(old_lines, first, 0)
+  let new_start = offset_from_line_col(next_lines, first, int.max(0, col_start + delta_first))
+  case end <= start {
+    True -> .EditResult(next_val, new_start, new_start)
+    False -> {
+      let col_end = end - offset_from_line_col(old_lines, last, 0)
+      let new_end = offset_from_line_col(next_lines, last, int.max(0, col_end + delta_last))
+      .EditResult(next_val, new_start, new_end)
+    }
+  }
+}
+
+fn slice_lines(lines: List(String), idx: Int, first: Int, last: Int, acc: List(String)) -> List(String) {
+  case lines {
+    [] -> list.reverse(acc)
+    [ln, ..rest] -> case idx >= first && idx <= last {
+      True -> slice_lines(rest, idx + 1, first, last, [ln, ..acc])
+      False -> slice_lines(rest, idx + 1, first, last, acc)
+    }
+  }
+}
+
+fn insert_after_idx(lines: List(String), idx: Int, after_idx: Int, extra: List(String), acc: List(String)) -> List(String) {
+  case lines {
+    [] -> list.reverse(acc)
+    [ln, ..rest] -> {
+      let next_acc = [ln, ..acc]
+      case idx == after_idx {
+        True -> insert_after_idx(rest, idx + 1, after_idx, extra, list.append(list.reverse(extra), next_acc))
+        False -> insert_after_idx(rest, idx + 1, after_idx, extra, next_acc)
+      }
+    }
+  }
+}
+
+pub fn duplicate_lines(value: String, start: Int, end: Int) -> EditResult {
+  let old_lines = string.split(value, "\n")
+  let .LineRange(first, last) = selection_line_range(value, start, end)
+  let dup = slice_lines(old_lines, 0, first, last, [])
+  let next_lines = insert_after_idx(old_lines, 0, last, dup, [])
+  let next_val = string.join(next_lines, "\n")
+  let col = start - offset_from_line_col(old_lines, first, 0)
+  let target_line = last + 1
+  let caret_col = int.min(int.max(0, col), string.len(line_at(next_lines, target_line)))
+  let caret = offset_from_line_col(next_lines, target_line, caret_col)
+  .EditResult(next_val, caret, caret)
+}
+
+pub fn cut_whole_line(value: String, pos: Int) -> EditResult {
+  let lines = string.split(value, "\n")
+  let n = list.len(lines)
+  let line_idx = int.max(0, list.len(string.split(string.slice(value, 0, pos), "\n")) - 1)
+  let ls = offset_from_line_col(lines, line_idx, 0)
+  let le = ls + string.len(line_at(lines, line_idx))
+  let rm_start = case line_idx < n - 1 {
+    True -> ls
+    False -> case line_idx > 0 {
+      True -> ls - 1
+      False -> ls
+    }
+  }
+  let rm_end = case line_idx < n - 1 {
+    True -> le + 1
+    False -> le
+  }
+  let next_val = string.slice(value, 0, rm_start) + string.slice(value, rm_end, string.len(value))
+  let np = int.min(rm_start, string.len(next_val))
+  .EditResult(next_val, np, np)
+}
+
+fn matching_close(open: String) -> Option(String) {
+  case open {
+    "(" -> .Some(")")
+    "[" -> .Some("]")
+    "{" -> .Some("}")
+    "\"" -> .Some("\"")
+    _ -> .None
+  }
+}
+
+pub fn should_skip_closing(value: String, pos: Int, ch: String) -> Bool {
+  case ch == ")" || ch == "]" || ch == "}" || ch == "\"" {
+    True -> string.slice(value, pos, 1) == ch
+    False -> False
+  }
+}
+
+pub fn try_auto_pair(value: String, start: Int, end: Int, ch: String) -> Option(EditResult) {
+  case matching_close(ch) {
+    .None -> .None
+    .Some(close) -> {
+      let total = string.len(value)
+      let prev_ch = case start > 0 {
+        True -> string.slice(value, start - 1, 1)
+        False -> ""
+      }
+      case ch == "\"" && prev_ch == "\\" {
+        True -> .None
+        False -> case end > start {
+          True -> {
+            let sel = string.slice(value, start, end - start)
+            let next_val = string.slice(value, 0, start) + ch + sel + close + string.slice(value, end, total)
+            .Some(.EditResult(next_val, start + 1, end + 1))
+          }
+          False -> {
+            let next_val = string.slice(value, 0, start) + ch + close + string.slice(value, start, total)
+            .Some(.EditResult(next_val, start + 1, start + 1))
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn try_pair_backspace(value: String, pos: Int) -> Option(EditResult) {
+  case pos <= 0 {
+    True -> .None
+    False -> {
+      let open = string.slice(value, pos - 1, 1)
+      let close = string.slice(value, pos, 1)
+      case matching_close(open) {
+        .Some(expected) if expected == close -> {
+          let next_val = string.slice(value, 0, pos - 1) + string.slice(value, pos + 1, string.len(value))
+          .Some(.EditResult(next_val, pos - 1, pos - 1))
+        }
+        _ -> .None
+      }
+    }
+  }
+}
+
+pub fn enter_auto_indent(value: String, start: Int, end: Int) -> EditResult {
+  let total = string.len(value)
+  let lines = string.split(string.slice(value, 0, start), "\n")
+  let cur_line = case list.reverse(lines) {
+    [last, .._r] -> last
+    [] -> ""
+  }
+  let base_sp = leading_spaces_len(cur_line, 0)
+  let indent = repeat_str(" ", base_sp, "")
+  let trimmed = string.trim(cur_line)
+  let opens_block = string.ends_with(trimmed, "{") || string.ends_with(trimmed, "(") || string.ends_with(trimmed, "[")
+  let next_ch = string.slice(value, end, 1)
+  let between_pair = (string.ends_with(trimmed, "{") && next_ch == "}") || (string.ends_with(trimmed, "(") && next_ch == ")") || (string.ends_with(trimmed, "[") && next_ch == "]")
+  case between_pair {
+    True -> {
+      let ins = "\n" + indent + "  \n" + indent
+      let next_val = string.slice(value, 0, start) + ins + string.slice(value, end, total)
+      let np = start + 1 + string.len(indent) + 2
+      .EditResult(next_val, np, np)
+    }
+    False -> {
+      let extra = case opens_block {
+        True -> "  "
+        False -> ""
+      }
+      let ins = "\n" + indent + extra
+      let next_val = string.slice(value, 0, start) + ins + string.slice(value, end, total)
+      let np = start + string.len(ins)
+      .EditResult(next_val, np, np)
+    }
+  }
+}
+
+test "indent and outdent line blocks" {
+  let .EditResult(indented, s1, e1) = indent_line_block("a\nb\nc", 0, 3, 2)
+  assert indented == "  a\n  b\nc"
+  assert s1 == 2
+  assert e1 == 7
+  let .EditResult(outdented, s2, e2) = outdent_line_block(indented, s1, e1, 2)
+  assert outdented == "a\nb\nc"
+  assert s2 == 0
+  assert e2 == 3
+}
+
+test "toggle_line_comments comments and uncomments multi-line selection" {
+  let .EditResult(c1, s1, e1) = toggle_line_comments("  a\n  b", 2, 7)
+  assert c1 == "  // a\n  // b"
+  let .EditResult(c2, _s2, _e2) = toggle_line_comments(c1, s1, e1)
+  assert c2 == "  a\n  b"
+}
+
+test "duplicate_lines and cut_whole_line" {
+  let .EditResult(dup, s, _e) = duplicate_lines("one\ntwo", 1, 1)
+  assert dup == "one\none\ntwo"
+  assert s == 5
+  let .EditResult(cut, cs, _ce) = cut_whole_line(dup, 5)
+  assert cut == "one\ntwo"
+  assert cs == 4
+}
+
+test "auto-pair insert, skip closing, pair backspace, and enter split" {
+  let assert .Some(.EditResult(paired, p1, _p2)) = try_auto_pair("fn f", 4, 4, "(")
+  assert paired == "fn f()"
+  assert p1 == 5
+  assert should_skip_closing(paired, 5, ")") == True
+  let assert .Some(.EditResult(erased, e1, _e2)) = try_pair_backspace(paired, 5)
+  assert erased == "fn f"
+  assert e1 == 4
+  let .EditResult(split, sp, _sp2) = enter_auto_indent("fn f() {}", 8, 8)
+  assert split == "fn f() {\n  \n}"
+  assert sp == 11
+}

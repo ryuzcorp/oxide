@@ -2,6 +2,15 @@ import "./base.css";
 import * as stylex from "@stylexjs/stylex";
 import { badge } from "coatx/badge";
 import { button } from "coatx/button";
+import { buttonGroup } from "coatx/button-group";
+import { input } from "coatx/input";
+import {
+  navigationMenu,
+  navigationMenuItem,
+  navigationMenuLink,
+  navigationMenuList,
+} from "coatx/navigation-menu";
+import { separator } from "coatx/separator";
 import { theme, themeVars } from "coatx/themes.stylex";
 import docsMd from "../../DOCS.md?raw";
 import { docsUi } from "./docs.stylex";
@@ -106,7 +115,7 @@ function parseMarkdown(md) {
         ? `<button type="button" data-try-snippet="${snippetId}" class="${button({ variant: "default", size: "xs" })}">Try in Playground</button>`
         : "";
       out.push(
-        `<div class="${sx(docsUi.codeWrap)}"><div class="${sx(docsUi.codeHead)}"><span>${esc(lang === "gleam" ? "oxi" : lang)}</span><div class="${sx(docsUi.codeActions)}">${tryBtn}<button type="button" data-copy-snippet="${snippetId}" class="${button({ variant: "ghost", size: "xs" })}">Copy</button></div></div><pre class="${sx(docsUi.pre)}"><code>${highlighted}</code></pre></div>`,
+        `<div class="${sx(docsUi.codeWrap)}"><div class="${sx(docsUi.codeHead)}"><span>${esc(lang === "gleam" ? "oxi" : lang)}</span><div class="${buttonGroup()}">${tryBtn}<button type="button" data-copy-snippet="${snippetId}" class="${button({ variant: "ghost", size: "xs" })}">Copy</button></div></div><pre class="${sx(docsUi.pre)}"><code>${highlighted}</code></pre></div>`,
       );
       continue;
     }
@@ -209,20 +218,30 @@ function main() {
 
   root.innerHTML = `
     <header class="${sx(docsUi.topbar)}">
-      <a href="../" class="${sx(docsUi.brand)}">
-        ${LOGO_SVG}
-        <span class="${sx(docsUi.wordmark)}">oxide</span>
-        <span class="${badge({ variant: "secondary" })}">Language Book</span>
-      </a>
+      <div style="display:flex;align-items:center;gap:0.75rem">
+        <a href="../" class="${sx(docsUi.brand)}">
+          ${LOGO_SVG}
+          <span class="${sx(docsUi.wordmark)}">oxide</span>
+          <span class="${badge({ variant: "outline" })}">v0.1</span>
+        </a>
+        <div class="${separator({ orientation: "vertical" })}" style="height:1.25rem;min-height:1.25rem;align-self:center"></div>
+        <nav class="${navigationMenu()}" aria-label="Primary">
+          <ul class="${navigationMenuList()}">
+            <li class="${navigationMenuItem()}"><a href="../" class="${navigationMenuLink({ active: false })}" style="flex-direction:row;height:2rem;padding:0.25rem 0.625rem;font-size:0.75rem;background:transparent">Playground</a></li>
+            <li class="${navigationMenuItem()}"><a href="./" aria-current="page" class="${navigationMenuLink({ active: true })}" style="flex-direction:row;height:2rem;padding:0.25rem 0.625rem;font-size:0.75rem">Docs</a></li>
+            <li class="${navigationMenuItem()}"><a href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer" class="${navigationMenuLink({ active: false })}" style="flex-direction:row;height:2rem;padding:0.25rem 0.625rem;font-size:0.75rem;background:transparent">GitHub</a></li>
+          </ul>
+        </nav>
+      </div>
       <div class="${sx(docsUi.navActions)}">
-        <a href="../" class="${button({ variant: "outline", size: "sm" })}">Playground &amp; REPL</a>
+        <span class="${badge({ variant: "secondary" })}">Language Book</span>
         <button type="button" id="docs-theme-btn" class="${button({ variant: "ghost", size: "iconSm" })}" aria-label="Toggle theme"></button>
-        <a href="https://github.com/ryuzcorp/oxide" target="_blank" rel="noreferrer" class="${button({ variant: "ghost", size: "sm" })}">GitHub</a>
       </div>
     </header>
     <div class="${sx(docsUi.body)}">
       <aside class="${sx(docsUi.sidebar)}">
-        <input type="search" id="toc-filter" placeholder="Filter chapters…" class="${sx(docsUi.searchInput)}" aria-label="Filter chapters" />
+        <input type="search" id="toc-filter" placeholder="Filter chapters…" class="${input()}" aria-label="Filter chapters" />
+        <div class="${separator({ orientation: "horizontal" })}"></div>
         <nav id="toc-nav" class="${sx(docsUi.tocList)}">
           ${toc.map((t) => `<a href="#${esc(t.id)}" data-toc-id="${esc(t.id)}" class="${sx(docsUi.tocLink)}">${esc(t.label)}</a>`).join("")}
         </nav>
